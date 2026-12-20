@@ -226,3 +226,16 @@ export async function createIssue(projectId, { summary, text, assignee, due, lab
   if (!res.ok) throw new Error(`Create issue failed: ${JSON.stringify(out.errors ?? out)}`);
   return out.key;
 }
+
+// ── ④ 설정 점검 (전역 페이지) ──
+export async function listFieldNames() {
+  const res = await api.asApp().requestJira(route`/rest/api/3/field`);
+  if (!res.ok) return [];
+  return (await res.json()).map((f) => f.name);
+}
+
+export async function listIssueTypeNames() {
+  const res = await api.asApp().requestJira(route`/rest/api/3/issuetype`);
+  if (!res.ok) return [];
+  return (await res.json()).map((t) => t.name);
+}

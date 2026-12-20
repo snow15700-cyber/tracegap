@@ -2,8 +2,9 @@
 import ResolverPkg from '@forge/resolver';
 import { buildDataset, parseCsv, findCauseCandidates, forwardTrace, compareLotMethod, validateVendorUpload, makeTasksFromTrace, checkClosure, ROLES, dueDate, vendorEmail } from './engine/index.js';
 import { getRaw, saveRaw, loadSample, getCase, saveCase, addHistory, getRoles, saveRoles } from './storage.js';
-import { createActionTasks, syncTasksFromJira, listUsers, recordConfirmation, moveToStatus, writeResultFields, searchCases } from './jira.js';
-import { analyzeCase, caseDataset } from './analyze.js';
+import { createActionTasks, syncTasksFromJira, listUsers, recordConfirmation, moveToStatus, writeResultFields, searchCases, listFieldNames, listIssueTypeNames, RESULT_FIELDS } from './jira.js';
+import { FIELD_NAMES } from './engine/caseinput.js';
+import { analyzeCase, caseDataset, CASE_TYPE } from './analyze.js';
 import { linkSameBatchCases } from './followup.js';
 import { caseStatus } from './context.js';
 
@@ -124,8 +125,13 @@ resolver.define('confirmCause', async ({ payload, context }) => {
   const trace = forwardTrace(ds, payload); // { process, batch }
   const firstLot = ds.shipments.find((s) => s.box === (payload.defectiveBoxes?.[0] ?? ''))?.lot;
   const lotMethod = compareLotMethod(ds, trace, firstLot ? [firstLot] : Object.keys(trace.riskByLot).slice(0, 1));
-  const tasks = makeTasksFromTrace(trace);
   const prev = (await getCase(issueKey)) ?? {};
+  const created = prev.tasks?.some((t) => t.jiraKey);
+  if (created && prev.cause?.batch !== payload.batch) {
+    throw new Error(`Action sub-tasks were already created for ${prev.cause.batch}. Delete those sub-tasks before changing the root cause.`);
+  }
+  // 같은 원인을 다시 확정하면 이미 만든 하위 작업·확인 수량을 그대로 둬요 (중복 생성 방지)
+  const tasks = created ? prev.tasks : makeTasksFromTrace(trace);
   const candidate = prev.candidates?.find((c) => c.batch === payload.batch);
   const vendor = ds.records.find((r) => r.process === payload.process && r.outBatch === payload.batch)?.vendor ?? null;
   const cause = { ...payload, processLabel: candidate?.processLabel ?? payload.process, vendor, confirmedBy: context.accountId ?? null, confirmedAt: new Date().toISOString() };
@@ -153,6 +159,10 @@ resolver.define('createTasks', async ({ context }) => {
   const issueKey = context.extension.issue.key;
   const state = await getCase(issueKey);
   if (!state?.tasks) throw new Error('Confirm a cause first.');
+  // 이미 만들었거나 만드는 중이면 다시 만들지 않아요 (버튼 두 번 클릭, 동시 실행 방지)
+  if (state.tasks.some((t) => t.jiraKey)) return state;
+  if (state.tasksCreating && Date.now() - state.tasksCreating < 60000) throw new Error('Sub-tasks are being created. Wait a moment and refresh.');
+  await saveCase(issueKey, { ...state, tasksCreating: Date.now() });
   // 역할별 담당자 (정하지 않은 역할은 버튼을 누른 사람)
   const roles = await getRoles();
   const prepared = state.tasks.map((t) => {
@@ -162,9 +172,15 @@ resolver.define('createTasks', async ({ context }) => {
     const email = t.locationType === 'vendor' ? vendorEmail({ task: t, issueKey, cause, due }) : null;
     return { ...t, due, assignee: owner.accountId, assigneeName: owner.displayName, vendorEmail: email, extraText: email };
   });
-  const created = await createActionTasks(issueKey, prepared);
+  let created;
+  try {
+    created = await createActionTasks(issueKey, prepared);
+  } catch (e) {
+    await saveCase(issueKey, { ...state, tasksCreating: null });
+    throw e;
+  }
   const tasks = prepared.map(({ extraText, ...t }, i) => ({ ...t, jiraKey: created[i] }));
-  const next = { ...state, tasks, closure: checkClosure(tasks) };
+  const next = { ...state, tasks, closure: checkClosure(tasks), tasksCreating: null };
   await saveCase(issueKey, next);
   return next;
 });
@@ -195,6 +211,30 @@ resolver.define('listCases', async () => {
     };
   }));
   return { jql: CASES_JQL, rows };
+});
+
+// ── 설정 점검표 (전역 페이지): 새 사이트에 설치했을 때 빠진 설정을 알려줘요 ──
+const INPUT_FIELDS = [
+  ['symptom', 'Symptom', 'Dropdown: fracture, low_hardness, rust, coating_peel, mixed_parts, dimension_escape'],
+  ['defectiveBoxes', 'Defective boxes', 'Short text'], ['goodBoxes', 'Good boxes', 'Short text'],
+  ['complaints', 'Complaint refs', 'Short text (optional)'], ['rationale', 'External cause rationale', 'Paragraph (optional)'],
+];
+const OUTPUT_FIELDS = [
+  ['causeBatch', 'Cause batch', 'Short text'], ['suspectQty', 'Suspect qty', 'Number'],
+  ['unverifiedQty', 'Unverified qty', 'Number'], ['traceRate', 'Trace rate (%)', 'Number'],
+];
+resolver.define('setupCheck', async () => {
+  const [fieldNames, typeNames, raw, roles] = await Promise.all([listFieldNames(), listIssueTypeNames(), getRaw(), getRoles()]);
+  const hasField = (re) => fieldNames.some((n) => re.test(n));
+  const items = [
+    { group: 'Data', name: 'Vendor records uploaded', ok: !!raw?.vendorRecords?.length, fix: 'Upload vendor records below, or press "Load demo data".' },
+    { group: 'Issue type', name: 'Work type "Outsourced defect case"', ok: typeNames.some((n) => CASE_TYPE.test(n)), fix: 'Space settings > Work types > Add work type > Create work type.' },
+    ...INPUT_FIELDS.map(([k, label, type]) => ({ group: 'Case input fields', name: `${label} (${type})`, ok: hasField(FIELD_NAMES[k]), fix: 'Add to the Outsourced defect case work type (description fields).' })),
+    ...OUTPUT_FIELDS.map(([k, label, type]) => ({ group: 'Result fields', name: `${label} (${type})`, ok: hasField(RESULT_FIELDS[k]), fix: 'Add to the Outsourced defect case work type (context fields).' })),
+    { group: 'Owners', name: 'Task owners by role', ok: ['sales', 'quality', 'purchasing'].every((r) => roles[r]?.accountId), fix: 'Pick owners in "Task owners by role" below (optional: empty = the person who creates the tasks).', optional: true },
+    { group: 'Workflow', name: 'Closure validator on the "Done" transition', ok: null, fix: 'Edit workflow > Add rule > "TraceGap closure check" > transition to Done. Check manually: Jira does not let apps read team-managed workflow rules.' },
+  ];
+  return { items, ready: items.filter((i) => !i.optional && i.ok === false).length === 0 };
 });
 
 // ── 역할별 담당자 (전역 페이지) ──

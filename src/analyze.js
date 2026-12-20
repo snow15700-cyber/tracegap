@@ -2,7 +2,7 @@
 // 이슈 필드(현상, 불량·정상 상자)와 첨부한 MES 파일을 읽고 → 형식 검사 → 원인 후보 계산 → 댓글
 import { buildDataset, findCauseCandidates, readCaseFields, readMesFiles, MES_SPECS } from './engine/index.js';
 import { getRaw, getCase, saveCase } from './storage.js';
-import { readIssue, readCsvAttachments, upsertComment, moveToStatus, searchCases, linkIssues } from './jira.js';
+import { readIssue, readCsvAttachments, upsertComment, addComment, moveToStatus, searchCases, linkIssues } from './jira.js';
 
 export const CASE_TYPE = /outsourced defect|외주\s*불량/i;
 export const STATUS_ANALYZING = [/분석/, /analy/i];
@@ -24,8 +24,15 @@ export async function analyzeCase(issueKey, { source = 'button' } = {}) {
   const csvAttachments = (issue.fields?.attachment ?? []).filter((a) => /\.csv$/i.test(a.filename));
   const fingerprint = JSON.stringify({ s: input.symptom, d: input.defectiveBoxes, g: input.goodBoxes, a: csvAttachments.map((a) => a.id) });
   if (source === 'event') {
-    if (prev.cause) return { skipped: 'cause already confirmed' };
     if (prev.fingerprint === fingerprint) return { skipped: 'nothing changed' };
+    if (prev.cause) {
+      // 확정된 원인은 앱이 마음대로 바꾸지 않아요. 대신 다시 확인하라고 알려요.
+      if (prev.fingerprint) {
+        await addComment(issueKey, [`TraceGap: the case fields or MES files changed after ${prev.cause.batch} was confirmed. Press "Analyze from issue" in the TraceGap panel to re-check the candidates.`]);
+      }
+      await saveCase(issueKey, { ...prev, fingerprint, inputChanged: !!prev.fingerprint });
+      return { skipped: 'cause already confirmed – warned' };
+    }
   }
 
   // 자동 안내는 댓글 하나에 모아서 계속 고쳐 써요 (필드를 하나씩 채워도 댓글이 쌓이지 않게)
@@ -78,7 +85,7 @@ export async function analyzeCase(issueKey, { source = 'button' } = {}) {
   const state = {
     ...prev, fingerprint, issueInput: input, mesCheck, caseMes: mesCheck.mes,
     input: { symptom: input.symptom, defectiveBoxes: input.defectiveBoxes, goodBoxes: input.goodBoxes },
-    candidates: result.candidates, analyzedAt: new Date().toISOString(), analyzedBy: source,
+    candidates: result.candidates, analyzedAt: new Date().toISOString(), analyzedBy: source, inputChanged: false,
   };
   // ⑧ 1순위 배치를 원인으로 확정한 다른 진행 중 사건이 있으면 연결
   let related = [];
@@ -99,11 +106,12 @@ export async function analyzeCase(issueKey, { source = 'button' } = {}) {
     ...top.slice(1).map((c, i) => `#${i + 2} ${c.processLabel} ${c.batch} (score ${c.score})`),
     `Input: symptom ${input.symptom}${symptomKnown ? '' : ' (unknown symptom – all processes checked)'}, defective ${input.defectiveBoxes.join(', ')}${input.goodBoxes.length ? `, good ${input.goodBoxes.join(', ')}` : ''}.`,
     `MES files: ${usedMes}.`,
+    ...(prev.cause && top[0] && top[0].batch !== prev.cause.batch ? [`Note: the confirmed cause is ${prev.cause.batch}, but the new #1 is ${top[0].batch}. Review the evidence before closing.`] : []),
     ...(related.length ? [`Same batch ${top[0].batch} is the confirmed cause of open case(s) ${related.join(', ')} – linked. It may be the same root cause.`] : []),
     'Open the TraceGap panel on this issue to review the evidence and confirm the root cause.',
   ]);
   state.statusCommentId = commentId;
   await saveCase(issueKey, state);
-  const moved = await moveToStatus(issueKey, STATUS_ANALYZING);
+  const moved = prev.cause ? null : await moveToStatus(issueKey, STATUS_ANALYZING); // 확정 뒤 재분석이면 단계는 그대로
   return { ok: true, candidates: result.candidates, moved, state };
 }

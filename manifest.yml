@@ -1,5 +1,5 @@
 # TraceGap Forge 앱 설정 파일
-# app.id: 우리 팀 앱(TraceGap)의 등록 번호예요. 바꾸지 마세요.
+# app.id는 `forge register` 를 실행하면 자동으로 채워져요. 직접 쓰지 마세요.
 modules:
   # 사건 패널: Jira 이슈 화면 오른쪽에 보여요
   jira:issuePanel:
@@ -53,6 +53,9 @@ modules:
         (heat_treat, plating, sorting) or symptom (fracture, low_hardness, rust, coating_peel,
         mixed_parts, dimension_escape) when the user mentions them.
         Answer with: how many cases, which batches, root causes, affected quantity, days to close.
+        Each case has a source. "jira" cases are real closed issues on this site: cite their issue keys
+        and corrective action issues. "demo history" cases are sample data: label them as sample history
+        and never present their ids as Jira issue keys. List jira cases first.
         Only use data returned by the action. If nothing matches, say so.
       conversationStarters:
         - Has Daehan Heat Treatment had hardness problems before?

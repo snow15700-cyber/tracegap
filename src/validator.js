@@ -4,11 +4,20 @@
 // 하위 작업이 Jira에서 "완료"인지, 업체 하위 작업에 증빙 첨부가 있는지 직접 확인해요.
 import { getCase, saveCase } from './storage.js';
 import { checkClosure } from './engine/index.js';
-import { syncTasksFromJira } from './jira.js';
+import { syncTasksFromJira, readIssue } from './jira.js';
+import { CASE_TYPE } from './analyze.js';
 
 export async function validate({ issue }) {
   const state = await getCase(issue.key);
-  if (!state?.cause) return { result: true }; // TraceGap을 안 쓴 사건은 막지 않아요
+  if (!state?.cause) {
+    // 외주 불량 사건인데 원인을 아직 확정하지 않았으면 막아요. 다른 이슈(하위 작업 등)는 통과.
+    let typeName = '';
+    try { typeName = (await readIssue(issue.key)).fields?.issuetype?.name ?? ''; } catch { /* 읽기 실패 시 아래 기준만 */ }
+    if (CASE_TYPE.test(typeName) || state?.candidates || state?.issueInput) {
+      return { result: false, errorMessage: 'TraceGap: cannot close yet. Confirm the root cause batch in the TraceGap panel first.' };
+    }
+    return { result: true };
+  }
   const tasks = await syncTasksFromJira(state.tasks);
   const check = checkClosure(tasks);
   await saveCase(issue.key, { ...state, tasks, closure: check });

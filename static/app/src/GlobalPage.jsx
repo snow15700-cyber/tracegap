@@ -38,6 +38,11 @@ export default function GlobalPage() {
   };
   const saveRolesNow = async () => { await invoke('saveRoleSettings', { roles }); setRolesSaved(true); };
 
+  // 설정 점검표
+  const [setup, setSetup] = useState(null);
+  const loadSetup = () => invoke('setupCheck').then(setSetup).catch(() => setSetup(null));
+  useEffect(() => { loadSetup(); }, []);
+
   // 사건 현황판 (JQL: labels = tracegap)
   const [cases, setCases] = useState(null);
   const loadCases = () => invoke('listCases').then(setCases).catch((e) => setCases({ error: e.message, rows: [] }));
@@ -50,6 +55,25 @@ export default function GlobalPage() {
   return (
     <div className="page">
       <h2>TraceGap – outsourced process data</h2>
+      {setup && (
+        <section>
+          <h3>Setup check {setup.ready ? <span className="st-done">✓ ready</span> : <span className="warn-text">– action needed</span>}</h3>
+          <details open={!setup.ready}>
+            <summary className="hint">{setup.items.filter((i) => i.ok === true).length} of {setup.items.length} items OK. Click to {setup.ready ? 'show' : 'hide'} details.</summary>
+            <table>
+              <tbody>
+                {setup.items.map((i) => (
+                  <tr key={i.name}>
+                    <td className={i.ok === true ? 'st-done' : i.ok === false ? (i.optional ? 'st-open' : 'warn-text') : 'st-open'}>{i.ok === true ? '✓' : i.ok === false ? (i.optional ? '○' : '✗') : '?'}</td>
+                    <td>{i.group}</td><td>{i.name}</td><td className="hint">{i.ok === true ? '' : i.fix}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <button className="secondary" onClick={loadSetup}>Check again</button>
+          </details>
+        </section>
+      )}
       <section>
         <h3>Cases</h3>
         <p className="hint">
@@ -99,6 +123,10 @@ export default function GlobalPage() {
         <h3>MES files</h3>
         <p className="hint">Attach the 3 MES exports for the affected LOTs to each case issue. TraceGap reads them from the issue. Templates:{' '}
           {MES_TEMPLATES.map((t, i) => <span key={t.kind}>{i ? ' · ' : ''}<a href={`./templates/${t.kind}_template.csv`} download>{t.label}</a></span>)}
+        </p>
+        <p className="hint">Demo MES files (attach these 3 to a test case):{' '}
+          {MES_TEMPLATES.map((t, i) => <span key={t.kind}>{i ? ' · ' : ''}<a href={`./samples/${t.kind}.csv`} download>{t.kind}.csv</a></span>)}
+          {' · '}<a href="./samples/mes_shipments_with_error.csv" download>file with an error</a>
         </p>
         {result && (
           <div className={`msg ${result.ok ? 'ok' : 'error'}`}>

@@ -67,6 +67,9 @@ export default function IssuePanel() {
             Analyzed {new Date(state.analyzedAt).toLocaleString()} from issue fields · MES files: {state.mesCheck?.files?.map((f) => f.fileName).join(', ') || 'none'}
           </div>
         )}
+        {state?.inputChanged && state?.cause && (
+          <div className="msg warn">The case fields or MES files changed after {state.cause.batch} was confirmed. Press "Analyze from issue" to re-check.</div>
+        )}
         {state?.linkedCases?.length > 0 && (
           <div className="msg warn">Same cause batch as open case(s) {state.linkedCases.join(', ')} – linked in Jira. Check them together.</div>
         )}
