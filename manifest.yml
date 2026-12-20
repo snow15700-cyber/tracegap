@@ -1,0 +1,123 @@
+# TraceGap Forge 앱 설정 파일
+# app.id: 우리 팀 앱(TraceGap)의 등록 번호예요. 바꾸지 마세요.
+modules:
+  # 사건 패널: Jira 이슈 화면 오른쪽에 보여요
+  jira:issuePanel:
+    - key: tracegap-issue-panel
+      resource: main
+      resolver:
+        function: resolver
+      title: TraceGap
+      icon: resource:main;icon.svg
+      viewportSize: xlarge
+
+  # 이슈 오른쪽 한 줄 요약: 원인 배치, 미확인 수량, 종결 가능 여부
+  jira:issueContext:
+    - key: tracegap-issue-context
+      resource: main
+      resolver:
+        function: resolver
+      title: TraceGap
+      label: TraceGap summary
+      dynamicProperties:
+        function: issueContextStatus
+
+  # 현황판 + 데이터 올리기: Jira 상단 메뉴 > 앱
+  jira:globalPage:
+    - key: tracegap-global-page
+      resource: main
+      resolver:
+        function: resolver
+      title: TraceGap
+      icon: resource:main;icon.svg
+
+  # 종결 차단 (Preview 모듈)
+  jira:workflowValidator:
+    - key: tracegap-closure-validator
+      name: TraceGap closure check
+      description: Blocks closing until every action sub-task is Done in Jira, vendor evidence is attached and no unverified quantity is left.
+      function: validate
+      # 팀 관리형 프로젝트에서도 보이게 (빠지면 회사 관리형에서만 보여요)
+      projectTypes:
+        - company-managed
+        - team-managed
+
+  # 과거 사례 검색 Rovo 에이전트 (Best Agents 보너스)
+  rovo:agent:
+    - key: tracegap-agent
+      name: TraceGap Case Finder
+      description: Answers questions about past outsourced-process quality cases.
+      prompt: |
+        You help a bolt manufacturer's quality team learn from past outsourced-process quality cases.
+        Use the search-past-cases action to find closed cases. Filter by vendor, process
+        (heat_treat, plating, sorting) or symptom (fracture, low_hardness, rust, coating_peel,
+        mixed_parts, dimension_escape) when the user mentions them.
+        Answer with: how many cases, which batches, root causes, affected quantity, days to close.
+        Only use data returned by the action. If nothing matches, say so.
+      conversationStarters:
+        - Has Daehan Heat Treatment had hardness problems before?
+        - Show past fracture cases caused by plating
+        - Which vendor had the most cases?
+      actions:
+        - search-past-cases
+
+  action:
+    - key: search-past-cases
+      name: Search past cases
+      function: searchPastCases
+      actionVerb: GET
+      description: Search closed TraceGap quality cases by vendor, process or symptom.
+      inputs:
+        vendor:
+          title: Vendor
+          type: string
+          required: false
+          description: Vendor name, e.g. Daehan Heat Treatment
+        process:
+          title: Process
+          type: string
+          required: false
+          description: heat_treat, plating or sorting
+        symptom:
+          title: Symptom
+          type: string
+          required: false
+          description: fracture, low_hardness, rust, coating_peel, mixed_parts or dimension_escape
+
+  # 사건 이슈를 만들거나 고치면 자동 분석 (필드·첨부 MES 읽기 → 댓글)
+  trigger:
+    - key: tracegap-case-trigger
+      function: onIssueEvent
+      events:
+        - avi:jira:created:issue
+        - avi:jira:updated:issue
+      filter:
+        ignoreSelf: true
+
+  function:
+    - key: issueContextStatus
+      handler: index.issueContextStatus
+    - key: onIssueEvent
+      handler: index.onIssueEvent
+    - key: resolver
+      handler: index.handler
+    - key: validate
+      handler: index.validate
+    - key: searchPastCases
+      handler: index.searchPastCases
+
+resources:
+  - key: main
+    path: static/app/build
+
+app:
+  runtime:
+    name: nodejs24.x
+  id: ari:cloud:ecosystem::app/63154c11-05e8-42e1-82ec-a69e3980851e
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - storage:app

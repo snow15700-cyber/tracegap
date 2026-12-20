@@ -1,0 +1,12 @@
+vendor,process,in_lot,in_sub_batch,out_batch,out_basket,qty_in,qty_out,qty_scrap,sent_to,date,process_cond,reassembled_from,commingled,inspection,note
+Daehan Heat Treatment,heat_treat,P-001,,HT-101,BK-01,6000,6000,0,Hanbit Plating,2026-11-28,860C 60min cycle C1,,N,hardness 32.5 HRC pass,
+Daehan Heat Treatment,heat_treat,P-002,,HT-101,BK-02,4000,4000,0,Hanbit Plating,2026-11-28,860C 60min cycle C1,,N,hardness 32.3 HRC pass,furnace temperature alarm x1
+Daehan Heat Treatment,heat_treat,P-001,,HT-102,BK-03,4000,4000,0,Hanbit Plating,2026-11-28,860C 60min cycle C2,,N,hardness 35.0 HRC pass,
+Daehan Heat Treatment,heat_treat,P-002,,HT-103,BK-04,4000,4000,0,Hanbit Plating,2026-11-29,860C 60min cycle C3,,N,hardness 35.4 HRC pass,
+Hanbit Plating,plating,P-001,BK-01,PL-201,BK-01,6000,6000,0,Jeongmil Sorting,2026-11-30,Zn-Ni 8um baking 200C 4h,,N,thickness 8.2um pass,
+Hanbit Plating,plating,P-001,BK-03,PL-201,BK-03,4000,4000,0,Jeongmil Sorting,2026-11-30,Zn-Ni 8um baking 200C 4h,,N,thickness 8.1um pass,
+Hanbit Plating,plating,P-002,BK-02+BK-04,PL-202,,8000,8000,0,Jeongmil Sorting,2026-11-30,Zn-Ni 8um baking 200C 4h,BK-02+BK-04,N,thickness 8.3um pass,
+Jeongmil Sorting,sorting,P-001,BK-01,SR-301,BK-01,6000,5500,0,OUR_PLANT,2026-12-02,eddy current + vision,,N,pass,
+Jeongmil Sorting,sorting,P-001,BK-03,SR-301,BK-03,4000,4000,0,OUR_PLANT,2026-12-02,eddy current + vision,,N,pass,
+Jeongmil Sorting,sorting,P-002,PL-202,SR-302,,5000,5000,0,OUR_PLANT,2026-12-02,eddy current + vision,,N,pass,
+Jeongmil Sorting,sorting,P-002,PL-202,SR-302,,3000,0,0,VENDOR_HOLD,2026-12-02,,,N,,waiting for sorting

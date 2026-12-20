@@ -1,0 +1,12 @@
+{
+  "_comment": "공정 이름·순서. 볼트 말고 다른 제품이면 이 파일만 바꿔요. checks = 검사값이 기준 근처인지 보는 규칙",
+  "product": "High-strength bolt M10 class 10.9",
+  "processes": [
+    { "id": "heat_treat", "label": "Heat treatment", "label_ko": "열처리",
+      "checks": [{ "name": "hardness", "pattern": "([0-9.]+)\\s*HRC", "min": 32, "max": 39, "near": 1.0 }] },
+    { "id": "plating", "label": "Plating", "label_ko": "도금",
+      "checks": [{ "name": "thickness", "pattern": "([0-9.]+)\\s*um", "min": 8, "max": 12, "near": 0.05 }] },
+    { "id": "sorting", "label": "Sorting", "label_ko": "선별", "checks": [] }
+  ],
+  "special_destinations": { "OUR_PLANT": "returned to our plant", "VENDOR_HOLD": "held at vendor" }
+}

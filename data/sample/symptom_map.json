@@ -1,0 +1,9 @@
+{
+  "_comment": "불량 현상 → 의심 공정 (6장 ① A). 새 현상은 여기에 한 줄씩 추가",
+  "fracture": ["heat_treat", "plating"],
+  "low_hardness": ["heat_treat"],
+  "rust": ["plating"],
+  "coating_peel": ["plating"],
+  "mixed_parts": ["sorting"],
+  "dimension_escape": ["sorting"]
+}

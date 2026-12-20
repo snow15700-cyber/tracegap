@@ -1,0 +1,211 @@
+// 화면(Custom UI)에서 invoke('이름')으로 부르는 백엔드 함수들
+import ResolverPkg from '@forge/resolver';
+import { buildDataset, parseCsv, findCauseCandidates, forwardTrace, compareLotMethod, validateVendorUpload, makeTasksFromTrace, checkClosure, ROLES, dueDate, vendorEmail } from './engine/index.js';
+import { getRaw, saveRaw, loadSample, getCase, saveCase, addHistory, getRoles, saveRoles } from './storage.js';
+import { createActionTasks, syncTasksFromJira, listUsers, recordConfirmation, moveToStatus, writeResultFields, searchCases } from './jira.js';
+import { analyzeCase, caseDataset } from './analyze.js';
+import { linkSameBatchCases } from './followup.js';
+import { caseStatus } from './context.js';
+
+// 번들러마다 default 처리가 달라서 둘 다 받아요
+const Resolver = ResolverPkg.default ?? ResolverPkg;
+const resolver = new Resolver();
+
+// issueKey를 주면 그 사건 이슈에 첨부한 MES 파일을 공용 데이터 위에 덮어써요
+async function dataset(issueKey) {
+  const raw = await getRaw();
+  if (!raw) throw new Error('No data yet. Open the TraceGap page and upload files (or load sample data).');
+  const caseMes = issueKey ? (await getCase(issueKey))?.caseMes : null;
+  return { raw, ds: caseMes ? caseDataset(raw, caseMes) : buildDataset(raw) };
+}
+
+// ── 데이터 올리기 (전역 페이지) ──
+resolver.define('loadSampleData', async () => {
+  const raw = await loadSample();
+  return { ok: true, counts: Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, Array.isArray(v) ? v.length : 1])) };
+});
+
+const FILE_KINDS = { mes_lots: 'lots', mes_outsourcing: 'outsourcing', mes_shipments: 'shipments', vendor_records: 'vendorRecords' };
+
+resolver.define('uploadCsv', async ({ payload, context }) => {
+  const { kind, text, dryRun, fileName } = payload; // kind = mes_lots | mes_outsourcing | mes_shipments | vendor_records
+  const key = FILE_KINDS[kind];
+  if (!key) throw new Error(`Unknown file kind ${kind}`);
+  const rows = parseCsv(text);
+  const raw = (await getRaw()) ?? (await loadSample());
+  const next = { ...raw, [key]: rows };
+  const ds = buildDataset(next);
+  const check = kind === 'vendor_records' ? validateVendorUpload(rows, ds) : { ok: true, issues: [] };
+  if (!dryRun && check.ok) {
+    await saveRaw(next);
+    await addHistory({ kind, fileName: fileName ?? null, rows: rows.length, by: context.accountId ?? null });
+  }
+  return { ...check, rows: rows.length, saved: !dryRun && check.ok };
+});
+
+resolver.define('getDataSummary', async () => {
+  const raw = await getRaw();
+  if (!raw) return { loaded: false };
+  const ds = buildDataset(raw);
+  return { loaded: true, lots: ds.lots.length, records: ds.records.length, shipments: ds.shipments.length, validation: validateVendorUpload(raw.vendorRecords, ds) };
+});
+
+// ── 사건 패널 (이슈 패널) ──
+// ⑥ 이슈 필드에 결과 숫자 적기 (실패해도 화면 작업은 계속)
+export async function syncFields(issueKey, state) {
+  if (!state?.trace) return;
+  try {
+    await writeResultFields(issueKey, {
+      causeBatch: state.cause?.batch ?? undefined,
+      suspectQty: state.trace.suspectQty,
+      unverifiedQty: state.closure?.unverified ?? state.trace.suspectQty,
+      traceRate: Math.round(state.trace.traceRate * 1000) / 10,
+    });
+  } catch (e) {
+    console.warn('syncFields failed', e);
+  }
+}
+
+// 하위 작업 상태를 Jira에서 다시 읽어 종결 조건을 새로 계산해요
+async function refreshFromJira(issueKey, state) {
+  if (!state?.tasks?.some((t) => t.jiraKey)) return state;
+  const tasks = await syncTasksFromJira(state.tasks);
+  const next = { ...state, tasks, closure: checkClosure(tasks) };
+  await saveCase(issueKey, next);
+  await syncFields(issueKey, next);
+  return next;
+}
+
+resolver.define('getCase', async ({ context }) => {
+  const issueKey = context.extension.issue.key;
+  const [state, roles] = await Promise.all([getCase(issueKey).then((s) => refreshFromJira(issueKey, s)), getRoles()]);
+  return { issueKey, state, roles, roleLabels: ROLES };
+});
+
+// 이슈 오른쪽 한 줄 요약용
+resolver.define('getSummary', async ({ context }) => {
+  const issueKey = context.extension.issue.key;
+  const st = await getCase(issueKey);
+  return {
+    issueKey, status: caseStatus(st),
+    cause: st?.cause ? `${st.cause.processLabel ?? st.cause.process} ${st.cause.batch}` : null,
+    vendor: st?.cause?.vendor ?? null,
+    top: !st?.cause && st?.candidates?.[0] ? `${st.candidates[0].processLabel} ${st.candidates[0].batch}` : null,
+    suspectQty: st?.trace?.suspectQty ?? null, unverified: st?.closure?.unverified ?? null, traceRate: st?.trace?.traceRate ?? null,
+    openTasks: st?.tasks ? st.tasks.filter((t) => !t.done).length : null, totalTasks: st?.tasks?.length ?? null,
+    closureOk: st?.closure?.ok ?? null, capaKey: st?.capaKey && st.capaKey !== 'creating' ? st.capaKey : null, linked: st?.linkedCases ?? [],
+  };
+});
+
+// 패널 버튼: 이슈 필드와 첨부한 MES 파일로 다시 분석
+resolver.define('analyzeFromIssue', async ({ context }) => {
+  const issueKey = context.extension.issue.key;
+  const r = await analyzeCase(issueKey, { source: 'button' });
+  return { ...r, state: await getCase(issueKey) };
+});
+
+resolver.define('refreshTasks', async ({ context }) => {
+  const issueKey = context.extension.issue.key;
+  return refreshFromJira(issueKey, await getCase(issueKey));
+});
+
+resolver.define('findCandidates', async ({ payload, context }) => {
+  const issueKey = context.extension.issue.key;
+  const { ds } = await dataset(issueKey);
+  const result = findCauseCandidates(ds, payload); // { symptom, defectiveBoxes, goodBoxes }
+  const prev = (await getCase(issueKey)) ?? {};
+  await saveCase(issueKey, { ...prev, input: payload, candidates: result.candidates });
+  return result;
+});
+
+resolver.define('confirmCause', async ({ payload, context }) => {
+  const issueKey = context.extension.issue.key;
+  const { ds } = await dataset(issueKey);
+  const trace = forwardTrace(ds, payload); // { process, batch }
+  const firstLot = ds.shipments.find((s) => s.box === (payload.defectiveBoxes?.[0] ?? ''))?.lot;
+  const lotMethod = compareLotMethod(ds, trace, firstLot ? [firstLot] : Object.keys(trace.riskByLot).slice(0, 1));
+  const tasks = makeTasksFromTrace(trace);
+  const prev = (await getCase(issueKey)) ?? {};
+  const candidate = prev.candidates?.find((c) => c.batch === payload.batch);
+  const vendor = ds.records.find((r) => r.process === payload.process && r.outBatch === payload.batch)?.vendor ?? null;
+  const cause = { ...payload, processLabel: candidate?.processLabel ?? payload.process, vendor, confirmedBy: context.accountId ?? null, confirmedAt: new Date().toISOString() };
+  const state = { ...prev, cause, trace, lotMethod, tasks, closure: checkClosure(tasks) };
+  await saveCase(issueKey, state);
+  // 이슈 기록(댓글·라벨)에 남기기. 실패해도 확정 자체는 유지해요.
+  try {
+    await recordConfirmation(issueKey, { cause, vendor, accountId: context.accountId, trace });
+  } catch (e) {
+    console.warn('recordConfirmation failed', e);
+  }
+  // ⑧ 같은 배치를 원인으로 본 다른 진행 중 사건과 연결
+  try {
+    state.linkedCases = await linkSameBatchCases(issueKey, cause.batch);
+    if (state.linkedCases.length) await saveCase(issueKey, state);
+  } catch (e) {
+    console.warn('linkSameBatchCases failed', e);
+  }
+  await syncFields(issueKey, state);
+  await moveToStatus(issueKey, [/조치/, /in action|containment/i, /진행/, /in progress/i]); // 이슈 단계: 조치 중
+  return state;
+});
+
+resolver.define('createTasks', async ({ context }) => {
+  const issueKey = context.extension.issue.key;
+  const state = await getCase(issueKey);
+  if (!state?.tasks) throw new Error('Confirm a cause first.');
+  // 역할별 담당자 (정하지 않은 역할은 버튼을 누른 사람)
+  const roles = await getRoles();
+  const prepared = state.tasks.map((t) => {
+    const owner = roles[t.role]?.accountId ? roles[t.role] : { accountId: context.accountId, displayName: null };
+    const due = dueDate(t.dueDays ?? 2);
+    const cause = state.candidates?.find((c) => c.batch === state.cause?.batch) ?? state.cause;
+    const email = t.locationType === 'vendor' ? vendorEmail({ task: t, issueKey, cause, due }) : null;
+    return { ...t, due, assignee: owner.accountId, assigneeName: owner.displayName, vendorEmail: email, extraText: email };
+  });
+  const created = await createActionTasks(issueKey, prepared);
+  const tasks = prepared.map(({ extraText, ...t }, i) => ({ ...t, jiraKey: created[i] }));
+  const next = { ...state, tasks, closure: checkClosure(tasks) };
+  await saveCase(issueKey, next);
+  return next;
+});
+
+// 패널에서는 확인 수량만 고쳐요. 완료 여부와 증빙은 Jira 하위 작업에서 읽어요.
+resolver.define('updateTask', async ({ payload, context }) => {
+  const issueKey = context.extension.issue.key;
+  const state = await getCase(issueKey);
+  const { confirmedQty } = payload.changes ?? {};
+  const tasks = state.tasks.map((t) => (t.location === payload.location && confirmedQty !== undefined ? { ...t, confirmedQty: Number(confirmedQty) || 0 } : t));
+  const closure = checkClosure(tasks);
+  await saveCase(issueKey, { ...state, tasks, closure });
+  await syncFields(issueKey, { ...state, closure });
+  return { tasks, closure };
+});
+
+// ── 사건 현황판 (전역 페이지): JQL로 TraceGap 사건을 찾고 저장된 결과를 붙여요 ──
+export const CASES_JQL = 'labels = tracegap AND labels not in (tracegap-capa) ORDER BY updated DESC';
+resolver.define('listCases', async () => {
+  const issues = await searchCases(CASES_JQL);
+  const rows = await Promise.all(issues.map(async (i) => {
+    const st = await getCase(i.key);
+    return {
+      key: i.key, summary: i.fields.summary, status: i.fields.status?.name, statusCategory: i.fields.status?.statusCategory?.key,
+      cause: st?.cause?.batch ?? null, suspectQty: st?.trace?.suspectQty ?? null, unverified: st?.closure?.unverified ?? null,
+      traceRate: st?.trace?.traceRate ?? null, openTasks: (st?.tasks ?? []).filter((t) => !t.done).length,
+      capaKey: st?.capaKey && st.capaKey !== 'creating' ? st.capaKey : null, linked: st?.linkedCases ?? [],
+    };
+  }));
+  return { jql: CASES_JQL, rows };
+});
+
+// ── 역할별 담당자 (전역 페이지) ──
+resolver.define('getRoleSettings', async () => {
+  const [roles, users] = await Promise.all([getRoles(), listUsers().catch(() => [])]);
+  return { roles, users, roleLabels: ROLES };
+});
+
+resolver.define('saveRoleSettings', async ({ payload }) => {
+  await saveRoles(payload.roles ?? {});
+  return { ok: true };
+});
+
+export const handler = resolver.getDefinitions();
