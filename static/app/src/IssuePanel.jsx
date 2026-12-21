@@ -1,4 +1,5 @@
-// 사건 패널 (Jira 이슈 패널): 원인 후보 → 확정 → 영향 범위 → 조치 작업 → 종결 검사
+// 사건 패널 (Jira 이슈 패널)
+// 위: 항상 보이는 요약 4칸 / 아래: 탭 3개 (원인 분석 · 영향범위 · 조치와 종결)
 import { useEffect, useState } from 'react';
 import { invoke } from '@forge/bridge';
 import LotGraph from './LotGraph.jsx';
@@ -6,172 +7,324 @@ import { n, pct, CLASS_LABEL } from './format.js';
 
 const SYMPTOMS = ['fracture', 'low_hardness', 'rust', 'coating_peel', 'mixed_parts', 'dimension_escape'];
 const list = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
+const TABS = [['cause', 'Cause analysis'], ['impact', 'Impact scope'], ['actions', 'Actions & closure']];
+
+// 처음 열 때 보여 줄 탭: 원인 미확정 → 원인 분석, 하위 작업 전 → 영향범위, 그 뒤 → 조치
+const defaultTab = (st) => (!st?.cause ? 'cause' : st.tasks?.some((t) => t.jiraKey) ? 'actions' : 'impact');
 
 export default function IssuePanel() {
   const [state, setState] = useState(null);
+  const [status, setStatus] = useState(null); // Jira 이슈 상태 {name, category}
+  const [tab, setTab] = useState(null);
   const [symptom, setSymptom] = useState('fracture');
   const [defective, setDefective] = useState('BOX-001, BOX-005');
   const [good, setGood] = useState('BOX-009');
-  const [candidates, setCandidates] = useState(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [mailFor, setMailFor] = useState(null); // 업체 메일 문장을 펼친 위치
-  const [copied, setCopied] = useState(false);
-
+  const [notice, setNotice] = useState('');
   const [roles, setRoles] = useState({});
   const [roleLabels, setRoleLabels] = useState({});
+
   const applyState = (st) => {
     setState(st);
-    setCandidates(st?.candidates ?? null);
-    if (st?.input) { // 이슈 필드에서 읽은 값으로 입력칸 채우기
+    if (st?.input) { // 이슈 필드에서 읽은 값으로 직접 입력칸 채우기
       setSymptom(st.input.symptom || 'fracture');
       setDefective((st.input.defectiveBoxes ?? []).join(', '));
       setGood((st.input.goodBoxes ?? []).join(', '));
     }
   };
-  useEffect(() => { invoke('getCase').then((r) => { applyState(r.state); setRoles(r.roles ?? {}); setRoleLabels(r.roleLabels ?? {}); }); }, []);
+  useEffect(() => {
+    invoke('getCase').then((r) => {
+      applyState(r.state); setStatus(r.status); setRoles(r.roles ?? {}); setRoleLabels(r.roleLabels ?? {});
+      setTab(defaultTab(r.state));
+    });
+  }, []);
 
   const run = async (label, fn) => {
-    setBusy(label); setError('');
+    setBusy(label); setError(''); setNotice('');
     try { return await fn(); } catch (e) { setError(e.message ?? String(e)); } finally { setBusy(''); }
   };
   const input = { symptom, defectiveBoxes: list(defective), goodBoxes: list(good) };
-  const analyze = () => run('analyze', async () => {
-    const r = await invoke('analyzeFromIssue');
-    applyState(r.state);
-    if (r.missing) setError(`Fill ${r.missing.join(' and ')} on this issue first.`);
-    if (r.missingMes) setError(`Attach ${r.missingMes.join(', ')} to this issue first.`);
-  });
-  const find = () => run('find', async () => setCandidates((await invoke('findCandidates', input)).candidates));
-  const confirm = (c) => run('confirm', async () => setState(await invoke('confirmCause', { process: c.process, batch: c.batch, ...input })));
-  const createTasks = () => run('tasks', async () => setState(await invoke('createTasks')));
-  const refresh = () => run('refresh', async () => setState(await invoke('refreshTasks')));
-  const updateTask = (location, changes) => run('update', async () => { const r = await invoke('updateTask', { location, changes }); setState((s) => ({ ...s, ...r })); });
-
-  const copyMail = async (text) => {
-    try { await navigator.clipboard.writeText(text); }
-    catch { const el = document.getElementById('vendor-mail'); el?.select(); document.execCommand('copy'); }
-    setCopied(true); setTimeout(() => setCopied(false), 2000);
+  const actions = {
+    analyze: () => run('analyze', async () => {
+      const r = await invoke('analyzeFromIssue');
+      applyState(r.state);
+      if (r.missing) setError(`Fill ${r.missing.join(' and ')} on this issue first.`);
+      if (r.missingMes) setError(`Attach ${r.missingMes.join(', ')} to this issue first.`);
+    }),
+    find: () => run('find', async () => { const r = await invoke('findCandidates', input); setState((s) => ({ ...s, candidates: r.candidates })); }),
+    confirm: (c) => run('confirm', async () => { const st = await invoke('confirmCause', { process: c.process, batch: c.batch, ...input }); setState(st); setTab('impact'); }),
+    createTasks: () => run('tasks', async () => { setState(await invoke('createTasks')); setTab('actions'); }),
+    refresh: () => run('refresh', async () => setState(await invoke('refreshTasks'))),
+    updateTask: (location, changes) => run('update', async () => { const r = await invoke('updateTask', { location, changes }); setState((s) => ({ ...s, ...r })); }),
+    closeCase: () => run('close', async () => {
+      const r = await invoke('closeCase');
+      setStatus(r.status); if (r.state) setState(r.state);
+      if (r.ok) setNotice(`Case moved to ${r.status?.name ?? 'Done'}. The vendor corrective action is created in a few seconds.`);
+      else setError(r.message);
+    }),
   };
 
-  const trace = state?.trace;
+  if (!tab) return <div className="panel">Loading…</div>;
+  const closed = status?.category === 'done';
+  const locked = closed || !!state?.tasks?.some((t) => t.jiraKey); // 하위 작업을 만든 뒤에는 원인을 바꾸지 않아요
+
   return (
     <div className="panel">
       {error && <div className="msg error">{error}</div>}
+      {notice && <div className="msg ok">{notice}</div>}
+      <Summary state={state} status={status} />
+      <div className="tabs" role="tablist">
+        {TABS.map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={tab === k} className={`tab ${tab === k ? 'active' : ''}`} onClick={() => setTab(k)}>{label}</button>
+        ))}
+      </div>
+      {tab === 'cause' && (
+        <CauseTab state={state} busy={busy} locked={locked} actions={actions}
+          manual={{ symptom, setSymptom, defective, setDefective, good, setGood }} />
+      )}
+      {tab === 'impact' && <ImpactTab state={state} busy={busy} actions={actions} />}
+      {tab === 'actions' && <ActionsTab state={state} closed={closed} busy={busy} actions={actions} roles={roles} roleLabels={roleLabels} />}
+    </div>
+  );
+}
 
-      <section>
-        <h3>1. Find cause candidates</h3>
-        <p className="hint">Runs automatically when this case issue is created: reads Symptom, Defective boxes, Good boxes and the attached MES files.</p>
-        {state?.analyzedAt && (
-          <div className="msg">
-            Analyzed {new Date(state.analyzedAt).toLocaleString()} from issue fields · MES files: {state.mesCheck?.files?.map((f) => f.fileName).join(', ') || 'none'}
-          </div>
-        )}
-        {state?.inputChanged && state?.cause && (
-          <div className="msg warn">The case fields or MES files changed after {state.cause.batch} was confirmed. Press "Analyze from issue" to re-check.</div>
-        )}
-        {state?.linkedCases?.length > 0 && (
-          <div className="msg warn">Same cause batch as open case(s) {state.linkedCases.join(', ')} – linked in Jira. Check them together.</div>
-        )}
-        {state?.mesCheck && !state.mesCheck.ok && (
-          <div className="msg error">
-            MES file errors – fix and attach again:
-            <ul>{state.mesCheck.issues.map((i, k) => <li key={k}>{i.file}{i.row ? ` row ${i.row}` : ''}: {i.message}</li>)}</ul>
-          </div>
-        )}
-        <div className="row">
-          <button onClick={analyze} disabled={!!busy}>{busy === 'analyze' ? 'Analyzing…' : 'Analyze from issue'}</button>
+// ── 항상 보이는 요약 4칸 ──
+function Summary({ state, status }) {
+  const trace = state?.trace;
+  const cause = state?.cause;
+  const top = state?.candidates?.[0];
+  const unverified = state?.closure?.unverified ?? trace?.suspectQty;
+  const tasks = state?.tasks ?? [];
+  const created = tasks.filter((t) => t.jiraKey);
+  return (
+    <div className="summary">
+      <div className={`sum ${cause ? 'sum-strong' : 'sum-wait'}`}>
+        <span>{cause ? 'Confirmed cause' : 'Top candidate'}</span>
+        <b>{cause ? `${cause.batch}` : top ? top.batch : '–'}</b>
+        <small>{cause ? `${cause.processLabel ?? cause.process}${cause.vendor ? ` · ${cause.vendor}` : ''}` : top ? 'not confirmed yet' : 'waiting for analysis'}</small>
+      </div>
+      <div className="sum">
+        <span>Suspect total</span>
+        <b>{trace ? `${n(trace.suspectQty)}` : '–'}</b>
+        <small>{trace ? `trace rate ${pct(trace.traceRate)}` : 'after confirmation'}</small>
+      </div>
+      <div className={`sum ${trace ? (unverified ? 'sum-bad' : 'sum-good') : ''}`}>
+        <span>Unverified now</span>
+        <b>{trace ? n(unverified) : '–'}</b>
+        <small>{trace ? `initially unknown ${n(trace.unknownQty)}` : ' '}</small>
+      </div>
+      <div className={`sum ${status?.category === 'done' ? 'sum-good' : state?.closure?.ok ? 'sum-good' : ''}`}>
+        <span>Case status</span>
+        <b>{status?.category === 'done' ? 'Closed' : state?.closure?.ok ? 'Ready to close' : created.length ? `${created.filter((t) => t.done).length}/${created.length} actions` : cause ? 'Actions not created' : 'Analyzing'}</b>
+        <small>{status?.name ?? ''}</small>
+      </div>
+    </div>
+  );
+}
+
+// ── 탭 1: 원인 분석 ──
+function CauseTab({ state, busy, locked, actions, manual }) {
+  const [open, setOpen] = useState(null); // 근거를 펼친 후보
+  const candidates = state?.candidates ?? [];
+  const nDef = state?.input?.defectiveBoxes?.length ?? 0;
+  const nGood = state?.input?.goodBoxes?.length ?? 0;
+  return (
+    <section>
+      <div className="row between">
+        <p className="hint">
+          {state?.analyzedAt
+            ? <>From issue fields · MES files: {state.mesCheck?.files?.map((f) => f.fileName).join(', ') || 'none'} · {new Date(state.analyzedAt).toLocaleString()}</>
+            : 'Runs automatically when the case issue gets its fields and 3 MES files.'}
+        </p>
+        <button className="secondary" onClick={actions.analyze} disabled={!!busy}>{busy === 'analyze' ? 'Analyzing…' : 'Analyze from issue'}</button>
+      </div>
+      {state?.inputChanged && state?.cause && <div className="msg warn">The case fields or MES files changed after {state.cause.batch} was confirmed. Press "Analyze from issue" to re-check.</div>}
+      {state?.linkedCases?.length > 0 && <div className="msg warn">Same cause batch as open case(s) {state.linkedCases.join(', ')} – linked in Jira. Check them together.</div>}
+      {state?.mesCheck && !state.mesCheck.ok && (
+        <div className="msg error">MES file errors – fix and attach again:
+          <ul>{state.mesCheck.issues.map((i, k) => <li key={k}>{i.file}{i.row ? ` row ${i.row}` : ''}: {i.message}</li>)}</ul>
         </div>
-        <details className="manual">
-          <summary>Or enter input by hand (uses the shared MES data on the TraceGap page)</summary>
+      )}
+      {candidates.length > 0 && (
+        <table className="compare">
+          <thead><tr><th>#</th><th>Batch</th><th>Defective boxes passed</th><th>Good boxes passed</th><th>Warning signs</th><th></th></tr></thead>
+          <tbody>
+            {candidates.map((c, i) => {
+              const signals = c.reasons.filter((r) => r.type === 'signal').length;
+              const isCause = state?.cause?.batch === c.batch;
+              return [
+                <tr key={c.batch} className={isCause ? 'row-selected' : ''}>
+                  <td>{i + 1}</td>
+                  <td><button className="linkish" onClick={() => setOpen(open === c.batch ? null : c.batch)} aria-expanded={open === c.batch}>{open === c.batch ? '▾' : '▸'} <b>{c.batch}</b> <span className="hint">{c.processLabel}</span></button></td>
+                  <td className={c.defectHits + c.possibleHits === nDef && nDef ? 'good-text' : ''}>{c.defectHits + c.possibleHits} / {nDef || '–'}{c.possibleHits ? ' *' : ''}</td>
+                  <td className={c.goodHits ? 'warn-text' : ''}>{c.goodHits} / {nGood || '–'}</td>
+                  <td className={signals ? 'bad-text' : ''}>{signals}</td>
+                  <td>
+                    {isCause
+                      ? <span className="lozenge success">Confirmed</span>
+                      : <button onClick={() => actions.confirm(c)} disabled={!!busy || locked} title={locked ? 'Action sub-tasks already exist for the confirmed cause.' : ''}>Confirm</button>}
+                  </td>
+                </tr>,
+                open === c.batch && (
+                  <tr key={`${c.batch}-why`} className="why"><td></td><td colSpan={5}><ul>{c.reasons.map((r, j) => <li key={j} className={`reason-${r.type}`}>{r.text}</li>)}</ul></td></tr>
+                ),
+              ];
+            })}
+          </tbody>
+        </table>
+      )}
+      {candidates.length > 0 && <p className="hint">Ranked by: defective boxes that passed the batch, minus good boxes that also passed, plus warning signs in vendor records. * = through a rejoined batch.</p>}
+      <details className="manual">
+        <summary>Or enter input by hand (uses the shared demo MES data)</summary>
         <div className="form">
-          <label>Symptom <select value={symptom} onChange={(e) => setSymptom(e.target.value)}>{SYMPTOMS.map((s) => <option key={s}>{s}</option>)}</select></label>
-          <label>Defective boxes <input value={defective} onChange={(e) => setDefective(e.target.value)} /></label>
-          <label>Good boxes <input value={good} onChange={(e) => setGood(e.target.value)} /></label>
-          <button onClick={find} disabled={!!busy}>{busy === 'find' ? 'Searching…' : 'Find candidates'}</button>
+          <label>Symptom <select value={manual.symptom} onChange={(e) => manual.setSymptom(e.target.value)}>{SYMPTOMS.map((s) => <option key={s}>{s}</option>)}</select></label>
+          <label>Defective boxes <input value={manual.defective} onChange={(e) => manual.setDefective(e.target.value)} /></label>
+          <label>Good boxes <input value={manual.good} onChange={(e) => manual.setGood(e.target.value)} /></label>
+          <button onClick={actions.find} disabled={!!busy || locked}>{busy === 'find' ? 'Searching…' : 'Find candidates'}</button>
         </div>
-        </details>
-        {candidates?.map((c, i) => (
-          <div key={c.process + c.batch} className={`card ${state?.cause?.batch === c.batch ? 'confirmed' : ''}`}>
-            <div className="card-head">
-              <strong>#{i + 1} {c.processLabel} {c.batch}</strong> <span className="score">score {c.score}</span>
-              <button onClick={() => confirm(c)} disabled={!!busy}>{state?.cause?.batch === c.batch ? 'Confirmed ✓' : `Confirm ${c.batch} as root cause`}</button>
-            </div>
-            <ul>{c.reasons.map((r, j) => <li key={j} className={`reason-${r.type}`}>{r.text}</li>)}</ul>
+      </details>
+    </section>
+  );
+}
+
+// ── 탭 2: 영향범위 ──
+function ImpactTab({ state, busy, actions }) {
+  const trace = state?.trace;
+  if (!trace) return <section><p className="hint">Confirm a root cause batch in "Cause analysis" to see where the affected parts are now.</p></section>;
+  // 위치별 수량 (Unknown은 맨 아래)
+  const byLoc = new Map();
+  for (const l of trace.lines) byLoc.set(l.location, { qty: (byLoc.get(l.location)?.qty ?? 0) + l.qty, type: l.locationType });
+  const locs = [...byLoc.entries()].sort((a, b) => (a[1].type === 'unknown') - (b[1].type === 'unknown') || b[1].qty - a[1].qty);
+  const max = Math.max(...locs.map(([, v]) => v.qty), 1);
+  const lot = state.lotMethod;
+  return (
+    <section>
+      <h4>Where the parts are now</h4>
+      <div className="bars">
+        {locs.map(([loc, v]) => (
+          <div key={loc} className="bar-row">
+            <span className="bar-label">{loc}</span>
+            <Bar ratio={v.qty / max} cls={`bar-fill bar-${v.type}`} />
+            <span className="bar-val">{n(v.qty)}</span>
           </div>
         ))}
-      </section>
-
-      {trace && (
-        <section>
-          <h3>2. Impact scope</h3>
-          <div className="kpis">
-            <div><b>{n(trace.riskQty)}</b><span>passed {trace.cause.batch}</span></div>
-            <div><b>{n(trace.suspectQty)}</b><span>suspect total</span></div>
-            <div className="orange"><b>{n(trace.precisionLossExtra)}</b><span>extra checks (precision loss)</span></div>
-            <div><b>{pct(trace.traceRate)}</b><span>trace rate</span></div>
-            <div className="grey"><b>{n(trace.unknownQty)}</b><span>unknown</span></div>
+      </div>
+      {lot && (
+        <div className="compare-box">
+          <div className="cmp-old">
+            <span>LOT-only check ({lot.checkedLots.join(', ')})</span>
+            <b>{pct(lot.actualRate)}</b>
+            <small>of risky parts found · {n(lot.missedRisk)} missed · {n(lot.unnecessaryChecks)} checked for nothing</small>
           </div>
-          {state.lotMethod && (
-            <div className="msg warn">
-              LOT-based check ({state.lotMethod.checkedLots.join(', ')}, {n(state.lotMethod.checkedQty)} pcs) looks complete,
-              but catches only <b>{pct(state.lotMethod.actualRate)}</b> of risky parts. Missed {n(state.lotMethod.missedRisk)}, unnecessary {n(state.lotMethod.unnecessaryChecks)}.
-            </div>
-          )}
-          <LotGraph graph={trace.graph} />
-          <div className="legend">{Object.entries(CLASS_LABEL).map(([k, v]) => <span key={k} className={`chip chip-${k}`}>{v}</span>)}</div>
-          {trace.warnings.map((w, i) => <div key={i} className={`msg ${w.code}`}>{w.message}</div>)}
-        </section>
+          <div className="cmp-new">
+            <span>TraceGap</span>
+            <b>{n(trace.suspectQty)} pcs</b>
+            <small>to verify, incl. {n(trace.precisionLossExtra)} extra because batches were rejoined · trace rate {pct(trace.traceRate)}</small>
+          </div>
+        </div>
+      )}
+      {lot?.missedRisk > 0 && <div className="msg warn strong">{n(lot.missedRisk)} risky pcs would be missed by a LOT-only check.</div>}
+      <h4>Batch path</h4>
+      <div className="graph-scroll"><LotGraph graph={trace.graph} /></div>
+      <div className="legend">{Object.entries(CLASS_LABEL).map(([k, v]) => <span key={k} className={`chip chip-${k}`}>{v}</span>)}</div>
+      {trace.warnings.map((w, i) => <div key={i} className={`msg ${w.code}`}>{w.message}</div>)}
+      {!state.tasks?.some((t) => t.jiraKey) && (
+        <div className="row"><button onClick={actions.createTasks} disabled={!!busy}>{busy === 'tasks' ? 'Creating…' : 'Create action sub-tasks'}</button></div>
+      )}
+    </section>
+  );
+}
+
+// ── 탭 3: 조치와 종결 ──
+function ActionsTab({ state, closed, busy, actions, roles, roleLabels }) {
+  const [mailFor, setMailFor] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const tasks = state?.tasks;
+  if (!tasks) return <section><p className="hint">Confirm a root cause batch first.</p></section>;
+  const created = tasks.some((t) => t.jiraKey);
+  const total = tasks.reduce((s, t) => s + t.qty, 0);
+  const verified = tasks.reduce((s, t) => s + Math.min(t.qty, t.confirmedQty ?? 0), 0);
+  const vendorTasks = tasks.filter((t) => t.locationType === 'vendor');
+  const conditions = [
+    ['Root cause confirmed', !!state.cause],
+    ['Action sub-tasks created', created],
+    ['All sub-tasks Done in Jira', created && tasks.every((t) => t.done)],
+    ['Vendor evidence attached', vendorTasks.every((t) => t.evidence)],
+    ['Unverified quantity is 0', (state.closure?.unverified ?? total) === 0],
+  ];
+  const copyMail = async (text) => {
+    try { await navigator.clipboard.writeText(text); } catch { const el = document.getElementById('vendor-mail'); el?.select(); document.execCommand('copy'); }
+    setCopied(true); setTimeout(() => setCopied(false), 2000);
+  };
+  const mailTask = tasks.find((t) => t.location === mailFor);
+  return (
+    <section>
+      {closed
+        ? <div className="msg ok strong">Case closed.{state.capaKey && state.capaKey !== 'creating' ? ` Vendor corrective action ${state.capaKey} (30 days) and effectiveness check ${state.capaCheckKey} (90 days) were created.` : ''}</div>
+        : state.closure?.ok
+          ? <div className="msg ok strong">Ready to close – all conditions met.</div>
+          : <div className="msg warn strong">Closure blocked · {n(state.closure?.unverified ?? total)} pcs unverified</div>}
+
+      <div className="verify">
+        <div className="row between"><b>Verified quantity</b><span>{n(verified)} / {n(total)} pcs ({pct(total ? verified / total : 0)})</span></div>
+        <Bar ratio={total ? verified / total : 0} cls="progress-fill" height={10} />
+      </div>
+
+      <div className="row">
+        {!created && <button onClick={actions.createTasks} disabled={!!busy}>{busy === 'tasks' ? 'Creating…' : 'Create action sub-tasks'}</button>}
+        {created && <button className="secondary" onClick={actions.refresh} disabled={!!busy}>{busy === 'refresh' ? 'Checking…' : 'Refresh from Jira'}</button>}
+      </div>
+      <div className="table-scroll tasks-table">
+        <table>
+          <thead><tr><th>Action</th><th>Location</th><th>Required</th><th>Verified</th><th>Owner</th><th>Due</th><th>Status</th><th>Evidence</th></tr></thead>
+          <tbody>
+            {tasks.map((t) => (
+              <tr key={t.location} className={created && !t.done ? 'row-open' : ''}>
+                <td>{t.jiraKey ? <b>{t.jiraKey} </b> : null}{t.action}</td>
+                <td>{t.location}</td>
+                <td>{n(t.qty)}</td>
+                <td><input type="number" aria-label={`Verified qty at ${t.location}`} defaultValue={t.confirmedQty} disabled={closed} onBlur={(e) => actions.updateTask(t.location, { confirmedQty: Number(e.target.value) })} /></td>
+                <td>{t.jiraKey ? (t.assigneeName ?? 'You') : `${roleLabels[t.role] ?? t.role ?? '–'} · ${roles[t.role]?.displayName ?? 'you'}`}</td>
+                <td className="nowrap">{t.due ? String(t.due).slice(5) : (t.dueDays != null ? `+${t.dueDays}d` : '–')}</td>
+                <td>{t.jiraKey ? <span className={`lozenge ${t.done ? 'success' : 'inprogress'}`}>{t.jiraStatus ?? '…'}</span> : <span className="hint">not created</span>}</td>
+                <td>
+                  {t.locationType === 'vendor' ? (t.evidence ? `📎 ${t.attachments}` : <span className="bad-text">missing</span>) : '–'}
+                  {t.vendorEmail && <button className="secondary small" onClick={() => setMailFor(mailFor === t.location ? null : t.location)}>Email</button>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {mailTask && (
+        <div className="mail">
+          <p className="hint">{mailTask.location} has no Jira account. Copy this text and send it by email.</p>
+          <textarea id="vendor-mail" readOnly rows={14} value={mailTask.vendorEmail} />
+          <button onClick={() => copyMail(mailTask.vendorEmail)}>{copied ? 'Copied ✓' : 'Copy email text'}</button>
+        </div>
       )}
 
-      {state?.tasks && (
-        <section>
-          <h3>3. Action tasks & closure</h3>
-          <p className="hint">Mark each sub-task Done in Jira. Vendor sub-tasks need a quarantine photo attached.</p>
-          <div className="row">
-            <button onClick={createTasks} disabled={!!busy || state.tasks.some((t) => t.jiraKey)}>Create Jira sub-tasks</button>
-            <button className="secondary" onClick={refresh} disabled={!!busy}>{busy === 'refresh' ? 'Checking…' : 'Refresh from Jira'}</button>
-          </div>
-          <table>
-            <thead><tr><th>Task</th><th>Location</th><th>Qty</th><th>Owner</th><th>Due</th><th>Confirmed</th><th>Jira status</th><th>Evidence</th></tr></thead>
-            <tbody>
-              {state.tasks.map((t) => (
-                <tr key={t.location}>
-                  <td>{t.jiraKey ? `${t.jiraKey} ` : ''}{t.action}</td>
-                  <td>{t.location}</td>
-                  <td>{n(t.qty)}</td>
-                  <td>{t.jiraKey ? (t.assigneeName ?? 'You') : `${roleLabels[t.role] ?? t.role} · ${roles[t.role]?.displayName ?? 'you'}`}</td>
-                  <td>{t.due ?? `${t.dueDays}d`}</td>
-                  <td><input type="number" defaultValue={t.confirmedQty} onBlur={(e) => updateTask(t.location, { confirmedQty: Number(e.target.value) })} /></td>
-                  <td className={t.done ? 'st-done' : 'st-open'}>{t.jiraKey ? (t.jiraStatus ?? '…') : 'not created'}</td>
-                  <td>
-                    {t.locationType === 'vendor' ? (t.evidence ? `📎 ${t.attachments}` : 'missing') : '–'}
-                    {t.vendorEmail && <button className="secondary small" onClick={() => setMailFor(mailFor === t.location ? null : t.location)}>Vendor email</button>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {mailFor && (() => {
-            const t = state.tasks.find((x) => x.location === mailFor);
-            return (
-              <div className="mail">
-                <p className="hint">{t.location} has no Jira account. Copy this text and send it by email.</p>
-                <textarea id="vendor-mail" readOnly rows={14} value={t.vendorEmail} />
-                <button onClick={() => copyMail(t.vendorEmail)}>{copied ? 'Copied ✓' : 'Copy email text'}</button>
-              </div>
-            );
-          })()}
-          {state.closure && (
-            <div className={`msg ${state.closure.ok ? 'ok' : 'error'}`}>
-              {state.closure.ok ? 'Case ready to close' : `Closure blocked: ${state.closure.reasons.join(' / ')}`}
-            </div>
-          )}
-          {state.capaKey && state.capaKey !== 'creating' && (
-            <div className="msg ok">Case closed. Vendor corrective action {state.capaKey} (30 days) and effectiveness check {state.capaCheckKey} (90 days) were created.</div>
-          )}
-        </section>
+      <h4>Closure conditions</h4>
+      <ul className="conditions">
+        {conditions.map(([label, ok]) => <li key={label} className={ok ? 'good-text' : 'bad-text'}>{ok ? '✓' : '✗'} {label}</li>)}
+      </ul>
+      {!closed && (
+        <button onClick={actions.closeCase} disabled={!!busy || !state.closure?.ok} title={state.closure?.ok ? '' : state.closure?.reasons?.join(' / ')}>
+          {busy === 'close' ? 'Closing…' : 'Close case'}
+        </button>
       )}
-    </div>
+    </section>
+  );
+}
+
+// 막대 하나 (SVG: Forge 보안 정책 때문에 style 속성 대신 width 속성으로 그려요)
+function Bar({ ratio, cls, height = 16 }) {
+  const w = Math.max(0, Math.min(1, ratio)) * 100;
+  return (
+    <svg className="bar-svg" width="100%" height={height} viewBox={`0 0 100 ${height}`} preserveAspectRatio="none" aria-hidden="true">
+      <rect x="0" y="0" width="100" height={height} rx="3" className="bar-bg" />
+      <rect x="0" y="0" width={w} height={height} rx="3" className={cls} />
+    </svg>
   );
 }

@@ -44,7 +44,7 @@ button:disabled { background: var(--ds-background-disabled, #f1f2f4); color: var
 .chip-broken { border-color: var(--ds-border-bold, #8590a2); border-style: dashed; }
 table { border-collapse: collapse; margin-top: 8px; width: 100%; }
 th, td { border-bottom: 1px solid var(--ds-border, #dfe1e6); padding: 4px 6px; text-align: left; font-size: 13px; }
-td input[type=number] { width: 80px; }
+td input[type=number] { width: 64px; }
 .upload-row { display: flex; gap: 12px; align-items: center; margin: 6px 0; }
 .upload-row span { width: 230px; }
 button.secondary { background: var(--ds-background-neutral, #f1f2f4); color: var(--ds-text, #172b4d); }
@@ -65,3 +65,72 @@ a { color: var(--ds-link, #0c66e4); }
 .ctx-row span:first-child { color: var(--ds-text-subtle, #44546f); }
 .ctx-row b.bad { color: var(--ds-text-danger, #ae2e24); }
 .ctx-row b.good { color: var(--ds-text-success, #216e4e); }
+/* 저장된 업체 기록 표 (전역 페이지) */
+.table-scroll { overflow-x: auto; }
+.table-scroll td { white-space: nowrap; }
+.table-scroll td:last-child { white-space: normal; min-width: 200px; }
+tr.row-warn { background: var(--ds-background-warning, #fff7d6); }
+a.btn-link { display: inline-block; padding: 5px 10px; border-radius: 3px; background: var(--ds-background-brand-bold, #0c66e4); color: var(--ds-text-inverse, #fff); text-decoration: none; }
+
+/* ── 사건 패널: 요약 + 탭 ── */
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 4px 0 10px; }
+.sum { border: 1px solid var(--ds-border, #dfe1e6); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.sum span { font-size: 11px; color: var(--ds-text-subtlest, #6b778c); text-transform: uppercase; letter-spacing: .02em; }
+.sum b { font-size: 20px; line-height: 1.2; }
+.sum small { font-size: 11px; color: var(--ds-text-subtle, #44546f); min-height: 14px; }
+.sum-strong { border-color: var(--ds-border-selected, #0c66e4); background: var(--ds-background-selected, #e9f2ff); }
+.sum-wait { border-style: dashed; }
+.sum-bad b { color: var(--ds-text-danger, #ae2e24); }
+.sum-good b { color: var(--ds-text-success, #216e4e); }
+.tabs { display: flex; gap: 4px; border-bottom: 2px solid var(--ds-border, #dfe1e6); margin-bottom: 8px; }
+button.tab { background: none; color: var(--ds-text-subtle, #44546f); border-radius: 0; padding: 6px 10px; border-bottom: 2px solid transparent; margin-bottom: -2px; font-weight: 600; }
+button.tab.active { color: var(--ds-text-selected, #0c66e4); border-bottom-color: var(--ds-border-selected, #0c66e4); }
+h4 { margin: 12px 0 6px; font-size: 13px; }
+.row.between { justify-content: space-between; align-items: center; }
+.compare td, .compare th { vertical-align: middle; }
+button.linkish { background: none; color: var(--ds-text, #172b4d); padding: 0; text-align: left; }
+tr.row-selected { background: var(--ds-background-selected, #e9f2ff); }
+tr.why td { border-bottom: 1px solid var(--ds-border, #dfe1e6); }
+tr.why ul { margin: 0 0 0 16px; padding: 0; font-size: 12px; }
+tr.row-open td:first-child { border-left: 3px solid var(--ds-border-warning, #e56910); }
+.good-text { color: var(--ds-text-success, #216e4e); font-weight: 600; }
+.bad-text { color: var(--ds-text-danger, #ae2e24); font-weight: 600; }
+.lozenge { display: inline-block; padding: 0 6px; border-radius: 3px; font-size: 11px; font-weight: 700; text-transform: uppercase; background: var(--ds-background-neutral, #f1f2f4); }
+.lozenge.success { background: var(--ds-background-success, #dcfff1); color: var(--ds-text-success, #216e4e); }
+.lozenge.inprogress { background: var(--ds-background-information, #e9f2ff); color: var(--ds-text-information, #0055cc); }
+.msg.strong { font-weight: 700; font-size: 14px; }
+.bars { display: flex; flex-direction: column; gap: 4px; }
+.bar-row { display: grid; grid-template-columns: 130px 1fr 60px; gap: 8px; align-items: center; font-size: 13px; }
+.bar-val { text-align: right; font-weight: 600; }
+.bar-svg { display: block; }
+.bar-bg { fill: var(--ds-background-neutral, #f1f2f4); }
+.bar-fill { fill: var(--ds-background-brand-bold, #0c66e4); }
+.bar-unknown { fill: var(--ds-background-neutral-bold, #8590a2); }
+.bar-vendor { fill: var(--ds-background-accent-orange-bolder, #e56910); }
+.progress-fill { fill: var(--ds-background-brand-bold, #0c66e4); }
+.compare-box { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 4px; }
+.compare-box > div { border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.compare-box span { font-size: 11px; text-transform: uppercase; color: var(--ds-text-subtle, #44546f); }
+.compare-box b { font-size: 20px; }
+.compare-box small { font-size: 12px; color: var(--ds-text-subtle, #44546f); }
+.cmp-old { background: var(--ds-background-neutral, #f1f2f4); }
+.cmp-new { background: var(--ds-background-selected, #e9f2ff); }
+.cmp-new b { color: var(--ds-text-selected, #0c66e4); }
+.graph-scroll { overflow-x: auto; }
+.verify { border: 1px solid var(--ds-border, #dfe1e6); border-radius: 8px; padding: 8px 10px; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.conditions { list-style: none; padding: 0; margin: 0 0 8px; }
+.conditions li { padding: 2px 0; }
+/* 전역 페이지 요약 카드 */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 6px 0 10px; }
+button.card-btn { background: var(--ds-surface-raised, #fff); color: var(--ds-text, #172b4d); border: 1px solid var(--ds-border, #dfe1e6); border-left: 4px solid var(--ds-border-bold, #8590a2); border-radius: 8px; padding: 8px 12px; text-align: left; display: flex; flex-direction: column; }
+button.card-btn b { font-size: 22px; }
+button.card-btn.selected { background: var(--ds-background-selected, #e9f2ff); }
+button.card-btn.c-wait { border-left-color: var(--ds-border-warning, #e56910); }
+button.card-btn.c-progress { border-left-color: var(--ds-border-information, #1d7afc); }
+button.card-btn.c-ready { border-left-color: var(--ds-border-success, #22a06b); }
+.lozenge.moved { background: var(--ds-background-warning, #fff7d6); color: var(--ds-text-warning, #a54800); }
+.nowrap { white-space: nowrap; }
+.tasks-table td { white-space: normal; }
+.tasks-table td:last-child { min-width: 0; }
+.tasks-table td .lozenge { white-space: nowrap; }
+.tasks-table td.nowrap { white-space: nowrap; }

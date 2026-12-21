@@ -1,8 +1,8 @@
 // 화면(Custom UI)에서 invoke('이름')으로 부르는 백엔드 함수들
 import ResolverPkg from '@forge/resolver';
-import { buildDataset, parseCsv, findCauseCandidates, forwardTrace, compareLotMethod, validateVendorUpload, makeTasksFromTrace, checkClosure, ROLES, dueDate, vendorEmail } from './engine/index.js';
-import { getRaw, saveRaw, loadSample, getCase, saveCase, addHistory, getRoles, saveRoles } from './storage.js';
-import { createActionTasks, syncTasksFromJira, listUsers, recordConfirmation, moveToStatus, writeResultFields, searchCases, listFieldNames, listIssueTypeNames, RESULT_FIELDS } from './jira.js';
+import { buildDataset, parseCsv, findCauseCandidates, forwardTrace, compareLotMethod, validateVendorUpload, mergeVendorRecords, makeTasksFromTrace, checkClosure, ROLES, dueDate, vendorEmail } from './engine/index.js';
+import { getRaw, saveRaw, loadSample, getCase, saveCase, addHistory, getHistory, defaultRaw, getRoles, saveRoles } from './storage.js';
+import { createActionTasks, syncTasksFromJira, listUsers, recordConfirmation, moveToStatus, writeResultFields, searchCases, listFieldNames, listIssueTypeNames, RESULT_FIELDS, closeIssueAsUser, issueStatus } from './jira.js';
 import { FIELD_NAMES } from './engine/caseinput.js';
 import { analyzeCase, caseDataset, CASE_TYPE } from './analyze.js';
 import { linkSameBatchCases } from './followup.js';
@@ -29,19 +29,39 @@ resolver.define('loadSampleData', async () => {
 const FILE_KINDS = { mes_lots: 'lots', mes_outsourcing: 'outsourcing', mes_shipments: 'shipments', vendor_records: 'vendorRecords' };
 
 resolver.define('uploadCsv', async ({ payload, context }) => {
-  const { kind, text, dryRun, fileName } = payload; // kind = mes_lots | mes_outsourcing | mes_shipments | vendor_records
+  // kind = mes_lots | mes_outsourcing | mes_shipments | vendor_records
+  // 업체 기록은 저장된 목록에 덧붙여요 (replace: true면 전체를 이 파일로 바꿔요)
+  const { kind, text, dryRun, fileName, replace } = payload;
   const key = FILE_KINDS[kind];
   if (!key) throw new Error(`Unknown file kind ${kind}`);
   const rows = parseCsv(text);
-  const raw = (await getRaw()) ?? (await loadSample());
-  const next = { ...raw, [key]: rows };
-  const ds = buildDataset(next);
-  const check = kind === 'vendor_records' ? validateVendorUpload(rows, ds) : { ok: true, issues: [] };
-  if (!dryRun && check.ok) {
-    await saveRaw(next);
-    await addHistory({ kind, fileName: fileName ?? null, rows: rows.length, by: context.accountId ?? null });
+  const stored = await getRaw();
+  const raw = stored ?? { ...defaultRaw(), vendorRecords: [] }; // 처음이면 설정만 가져오고 기록은 빈 목록
+  if (kind !== 'vendor_records') {
+    if (!dryRun) await saveRaw({ ...raw, [key]: rows });
+    return { ok: true, issues: [], rows: rows.length, saved: !dryRun };
   }
-  return { ...check, rows: rows.length, saved: !dryRun && check.ok };
+  const merged = replace
+    ? { rows, origin: rows.map((_, i) => i + 2), counts: { added: rows.length, updated: 0, unchanged: 0 } }
+    : mergeVendorRecords(raw.vendorRecords ?? [], rows);
+  const next = { ...raw, vendorRecords: merged.rows };
+  const all = validateVendorUpload(merged.rows, buildDataset(next));
+  // 이번에 올린 줄의 문제만 보여 줘요 (줄 번호 = 올린 파일의 줄). 예전에 저장된 줄은 이미 받아들인 것이라 막지 않아요.
+  const issues = [];
+  for (const i of all.issues) {
+    if (i.row == null) issues.push({ ...i, level: 'warn' });
+    else if (merged.origin[i.row - 2] != null) issues.push({ ...i, row: merged.origin[i.row - 2] });
+  }
+  const ok = !issues.some((x) => x.level === 'error');
+  if (ok && JSON.stringify(next).length > 230000) {
+    issues.push({ row: null, level: 'error', message: 'Storage is full (about 1,500 rows). Download the CSV, remove old rows, and upload it with "Replace all".' });
+  }
+  const canSave = !issues.some((x) => x.level === 'error');
+  if (!dryRun && canSave) {
+    await saveRaw(next);
+    await addHistory({ kind, fileName: fileName ?? null, rows: rows.length, ...merged.counts, replace: !!replace, by: context.accountId ?? null });
+  }
+  return { ok: canSave, issues, rows: rows.length, ...merged.counts, total: merged.rows.length, replace: !!replace, saved: !dryRun && canSave };
 });
 
 resolver.define('getDataSummary', async () => {
@@ -49,6 +69,25 @@ resolver.define('getDataSummary', async () => {
   if (!raw) return { loaded: false };
   const ds = buildDataset(raw);
   return { loaded: true, lots: ds.lots.length, records: ds.records.length, shipments: ds.shipments.length, validation: validateVendorUpload(raw.vendorRecords, ds) };
+});
+
+// 저장된 업체 기록 목록 (전역 페이지 표 + CSV 내려받기)
+resolver.define('listVendorRecords', async () => {
+  const raw = await getRaw();
+  const rows = raw?.vendorRecords ?? [];
+  if (!rows.length) return { rows: [], columns: [], general: [], lastUpload: null };
+  const columns = Object.keys(rows[0]);
+  const { issues } = validateVendorUpload(rows, buildDataset(raw));
+  const byRow = {};
+  for (const i of issues) if (i.row) (byRow[i.row] ??= []).push(`${i.level}: ${i.message}`);
+  const history = await getHistory();
+  const lastUpload = [...history].reverse().find((h) => h.kind === 'vendor_records') ?? null;
+  return {
+    columns,
+    rows: rows.map((r, i) => ({ ...r, _row: i + 2, _warnings: byRow[i + 2] ?? [] })),
+    general: issues.filter((i) => !i.row).map((i) => `${i.level}: ${i.message}`),
+    lastUpload,
+  };
 });
 
 // ── 사건 패널 (이슈 패널) ──
@@ -79,8 +118,15 @@ async function refreshFromJira(issueKey, state) {
 
 resolver.define('getCase', async ({ context }) => {
   const issueKey = context.extension.issue.key;
-  const [state, roles] = await Promise.all([getCase(issueKey).then((s) => refreshFromJira(issueKey, s)), getRoles()]);
-  return { issueKey, state, roles, roleLabels: ROLES };
+  const [state, roles, status] = await Promise.all([getCase(issueKey).then((s) => refreshFromJira(issueKey, s)), getRoles(), issueStatus(issueKey)]);
+  return { issueKey, state, roles, roleLabels: ROLES, status };
+});
+
+// 패널 "Close case": Jira 완료로 옮기기 (검사기가 막으면 이유를 보여 줘요)
+resolver.define('closeCase', async ({ context }) => {
+  const issueKey = context.extension.issue.key;
+  const r = await closeIssueAsUser(issueKey);
+  return { ...r, status: await issueStatus(issueKey), state: await getCase(issueKey) };
 });
 
 // 이슈 오른쪽 한 줄 요약용
@@ -199,8 +245,13 @@ resolver.define('updateTask', async ({ payload, context }) => {
 
 // ── 사건 현황판 (전역 페이지): JQL로 TraceGap 사건을 찾고 저장된 결과를 붙여요 ──
 export const CASES_JQL = 'labels = tracegap AND labels not in (tracegap-capa) ORDER BY updated DESC';
+// 원인 확정 전 사건도 보이도록 업무 유형으로도 찾아요 (그 유형이 없으면 라벨로만)
+const CASES_JQL_ALL = '(labels = tracegap OR issuetype = "Outsourced defect case") AND (labels is EMPTY OR labels not in (tracegap-capa)) ORDER BY updated DESC';
+const stageOf = (st, cat) => (cat === 'done' ? 'closed' : !st?.cause ? 'awaiting' : st.closure?.ok ? 'ready' : 'progress');
 resolver.define('listCases', async () => {
-  const issues = await searchCases(CASES_JQL);
+  let jql = CASES_JQL_ALL;
+  let issues;
+  try { issues = await searchCases(jql); } catch { jql = CASES_JQL; issues = await searchCases(jql); }
   const rows = await Promise.all(issues.map(async (i) => {
     const st = await getCase(i.key);
     return {
@@ -208,9 +259,11 @@ resolver.define('listCases', async () => {
       cause: st?.cause?.batch ?? null, suspectQty: st?.trace?.suspectQty ?? null, unverified: st?.closure?.unverified ?? null,
       traceRate: st?.trace?.traceRate ?? null, openTasks: (st?.tasks ?? []).filter((t) => !t.done).length,
       capaKey: st?.capaKey && st.capaKey !== 'creating' ? st.capaKey : null, linked: st?.linkedCases ?? [],
+      owner: i.fields.assignee?.displayName ?? null, stage: stageOf(st, i.fields.status?.statusCategory?.key),
+      tasksDone: (st?.tasks ?? []).filter((t) => t.jiraKey && t.done).length, tasksTotal: (st?.tasks ?? []).filter((t) => t.jiraKey).length,
     };
   }));
-  return { jql: CASES_JQL, rows };
+  return { jql, rows };
 });
 
 // ── 설정 점검표 (전역 페이지): 새 사이트에 설치했을 때 빠진 설정을 알려줘요 ──

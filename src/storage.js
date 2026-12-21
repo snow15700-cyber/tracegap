@@ -19,6 +19,12 @@ export async function saveRaw(raw) {
   await kvs.set(KEYS.raw, raw);
 }
 
+// 처음 쓸 때 쓰는 기본값 (공정 설정·증상표 등). 저장하지 않아요.
+export function defaultRaw() {
+  const { pastCases, ...raw } = sample;
+  return raw;
+}
+
 export async function loadSample() {
   const { pastCases, ...raw } = sample;
   await saveRaw(raw);
@@ -51,4 +57,8 @@ export async function getRoles() {
 
 export async function saveRoles(roles) {
   await kvs.set(KEYS.roles, roles);
+}
+
+export async function getHistory() {
+  return (await kvs.get(KEYS.history)) ?? [];
 }

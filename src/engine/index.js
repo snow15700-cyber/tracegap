@@ -6,3 +6,4 @@ export { findCauseCandidates, backtrace, anomalySignals } from './cause.js';
 export { validateVendorUpload } from './validate.js';
 export { makeTasksFromTrace, checkClosure, ROLES, TASK_OWNER, dueDate, vendorEmail } from './closure.js';
 export { readCaseFields, readMesFiles, normalizeSymptom, splitList, detectMesKind, MES_SPECS } from './caseinput.js';
+export { mergeVendorRecords, recordKey } from './merge.js';

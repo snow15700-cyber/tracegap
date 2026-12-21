@@ -18,6 +18,9 @@ Finds the outsourced batch (heat treat / plating / sorting) behind a bolt defect
 - `src/followup.js`: on Done, creates vendor corrective-action Task (30 d) + verification sub-task (90 d).
 - `src/validator.js`: jira:workflowValidator (Preview). `src/rovo.js`: Rovo action search-past-cases.
 - `src/context.js`: dynamicProperties for jira:issueContext.
+- `src/engine/merge.js`: vendor-record upload merges into stored records (key = vendor+process+in_lot+in_sub_batch+out_batch+out_basket+sent_to); `VendorRecords.jsx` lists them.
+- Issue panel = summary cards + 3 tabs; `closeCase` resolver transitions as the user. Work item prefixes `[Action]`, `[CAPA]`, `[Verification]`.
+- `CHANGELOG.md` = change history; `docs/JUDGE_SETUP.md` = English install guide for judges.
 - `manifest.yml` handlers must match exports in `src/index.js`. `app.id` is the team's real registered app; do not change it.
 
 ## Conventions

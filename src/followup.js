@@ -34,7 +34,8 @@ export async function createCorrectiveAction(issueKey) {
   await saveCase(issueKey, { ...state, capaKey: 'creating' });
   try {
     const capaKey = await createIssue(projectId, {
-      summary: `[TraceGap] Vendor corrective action – ${who} (${processLabel ?? ''} ${batch})`.replace(/\s+\)/, ')'),
+      summary: `[CAPA] Vendor corrective action – ${who} (${processLabel ?? ''} ${batch})`.replace(/\s+\)/, ')'),
+      preferType: /corrective|capa|시정/i,
       text: [
         `Source case: ${issueKey} (closed). Root cause: ${processLabel ?? ''} batch ${batch} at ${who}.`,
         `Suspect qty ${state.trace?.suspectQty?.toLocaleString('en-US') ?? '-'} pcs, trace rate ${Math.round((state.trace?.traceRate ?? 0) * 1000) / 10}%.`,
@@ -46,7 +47,7 @@ export async function createCorrectiveAction(issueKey) {
     });
     const checkKey = await createIssue(projectId, {
       parentKey: capaKey,
-      summary: `[TraceGap] Verify effectiveness – inspect next 3 lots from ${who}`,
+      summary: `[Verification] Inspect next 3 lots from ${who}`,
       text: `Inspect the next 3 lots processed by ${who} (${processLabel ?? ''}). Attach the inspection results, then mark Done.`,
       assignee: roles.quality?.accountId, due: dueDate(90),
     });

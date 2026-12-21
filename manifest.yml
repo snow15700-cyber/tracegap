@@ -1,5 +1,5 @@
 # TraceGap Forge 앱 설정 파일
-# app.id는 `forge register` 를 실행하면 자동으로 채워져요. 직접 쓰지 마세요.
+# app.id: 우리 팀 앱(TraceGap)의 등록 번호예요. 바꾸지 마세요.
 modules:
   # 사건 패널: Jira 이슈 화면 오른쪽에 보여요
   jira:issuePanel:

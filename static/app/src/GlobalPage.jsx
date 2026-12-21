@@ -1,6 +1,7 @@
 // 현황판 + 데이터 올리기 (Jira 전역 페이지)
 import { useEffect, useState } from 'react';
 import { invoke, router } from '@forge/bridge';
+import VendorRecords from './VendorRecords.jsx';
 
 // 업체 기록만 여기에 올려요 (계속 쌓이는 자료). MES 파일은 사건 이슈마다 첨부해요.
 const FILES = [{ kind: 'vendor_records', label: 'Vendor records (standard form)' }];
@@ -10,11 +11,18 @@ const MES_TEMPLATES = [
   { kind: 'mes_shipments', label: 'MES shipments' },
 ];
 
+// 사건 단계 (요약 카드 + 상태 표시)
+const STAGES = [['open', 'Open cases', ''], ['awaiting', 'Awaiting cause', 'c-wait'], ['progress', 'Actions in progress', 'c-progress'], ['ready', 'Ready to close', 'c-ready']];
+const STAGE_LABEL = { awaiting: 'Awaiting cause', progress: 'Actions in progress', ready: 'Ready to close', closed: 'Closed' };
+const STAGE_LOZENGE = { awaiting: 'moved', progress: 'inprogress', ready: 'success', closed: '' };
+
 export default function GlobalPage() {
   const [summary, setSummary] = useState(null);
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
-  const refresh = () => invoke('getDataSummary').then(setSummary);
+  const [replaceAll, setReplaceAll] = useState(false); // 체크하면 저장된 업체 기록 전체를 이 파일로 바꿔요
+  const [dataVersion, setDataVersion] = useState(0); // 바뀌면 업체 기록 표를 다시 읽어요
+  const refresh = () => { setDataVersion((v) => v + 1); return invoke('getDataSummary').then(setSummary); };
   useEffect(() => { refresh(); }, []);
 
   const upload = async (kind, file) => {
@@ -22,7 +30,8 @@ export default function GlobalPage() {
     setBusy(true);
     try {
       const text = await file.text();
-      setResult({ kind, ...(await invoke('uploadCsv', { kind, text, fileName: file.name })) });
+      setResult({ kind, ...(await invoke('uploadCsv', { kind, text, fileName: file.name, replace: replaceAll })) });
+      setReplaceAll(false);
       refresh();
     } catch (e) { setResult({ kind, ok: false, issues: [{ level: 'error', message: e.message }] }); }
     finally { setBusy(false); }
@@ -47,6 +56,8 @@ export default function GlobalPage() {
   const [cases, setCases] = useState(null);
   const loadCases = () => invoke('listCases').then(setCases).catch((e) => setCases({ error: e.message, rows: [] }));
   useEffect(() => { loadCases(); }, []);
+  const [stage, setStage] = useState('open');
+  const shown = (cases?.rows ?? []).filter((c) => (stage === 'all' ? true : stage === 'open' ? c.stage !== 'closed' : c.stage === stage));
   const pct1 = (r) => (r == null ? '–' : `${Math.round(r * 1000) / 10}%`);
   const num = (v) => (v == null ? '–' : v.toLocaleString('en-US'));
 
@@ -81,26 +92,38 @@ export default function GlobalPage() {
           <a href="#" onClick={(e) => { e.preventDefault(); router.open(`/issues/?jql=${encodeURIComponent(cases?.jql ?? 'labels = tracegap')}`); }}>Open in Jira search</a>
         </p>
         {cases?.error && <div className="msg error">{cases.error}</div>}
+        {cases?.rows && (
+          <div className="cards">
+            {STAGES.map(([k, label, cls]) => (
+              <button key={k} className={`card-btn ${cls} ${stage === k ? 'selected' : ''}`} aria-pressed={stage === k} onClick={() => setStage(stage === k ? 'all' : k)}>
+                <span className="hint">{label}</span>
+                <b>{k === 'open' ? cases.rows.filter((c) => c.stage !== 'closed').length : cases.rows.filter((c) => c.stage === k).length}</b>
+              </button>
+            ))}
+          </div>
+        )}
         {cases?.rows?.length ? (
+          <div className="table-scroll">
           <table>
-            <thead><tr><th>Issue</th><th>Summary</th><th>Status</th><th>Cause</th><th>Suspect</th><th>Unverified</th><th>Trace rate</th><th>Open tasks</th><th>Follow-up</th></tr></thead>
+            <thead><tr><th>Case</th><th>Stage</th><th>Cause batch</th><th>Suspect</th><th>Unverified</th><th>Trace rate</th><th>Actions</th><th>Owner</th><th>Follow-up</th></tr></thead>
             <tbody>
-              {cases.rows.map((c) => (
+              {shown.map((c) => (
                 <tr key={c.key}>
-                  <td><a href="#" onClick={(e) => { e.preventDefault(); router.open(`/browse/${c.key}`); }}>{c.key}</a></td>
-                  <td>{c.summary}</td>
-                  <td className={c.statusCategory === 'done' ? 'st-done' : 'st-open'}>{c.status}</td>
+                  <td><a href="#" onClick={(e) => { e.preventDefault(); router.open(`/browse/${c.key}`); }}><b>{c.key}</b></a> {c.summary}</td>
+                  <td><span className={`lozenge ${STAGE_LOZENGE[c.stage]}`}>{STAGE_LABEL[c.stage]}</span></td>
                   <td>{c.cause ?? '–'}</td>
                   <td>{num(c.suspectQty)}</td>
                   <td className={c.unverified ? 'warn-text' : ''}>{num(c.unverified)}</td>
                   <td>{pct1(c.traceRate)}</td>
-                  <td>{c.openTasks}</td>
+                  <td>{c.tasksTotal ? `${c.tasksDone}/${c.tasksTotal}` : '–'}</td>
+                  <td>{c.owner ?? '–'}</td>
                   <td>{[c.capaKey && `CAPA ${c.capaKey}`, c.linked?.length && `linked ${c.linked.join(', ')}`].filter(Boolean).join(' · ') || '–'}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-        ) : <p>{cases ? 'No TraceGap cases yet. Confirm a root cause on a case issue to see it here.' : 'Loading…'}</p>}
+          </div>
+        ) : <p>{cases ? 'No cases yet. Create an "Outsourced defect case" issue to start.' : 'Loading…'}</p>}
         <button className="secondary" onClick={loadCases}>Refresh</button>
       </section>
       <section>
@@ -112,14 +135,15 @@ export default function GlobalPage() {
       </section>
       <section>
         <h3>Upload vendor records</h3>
-        <p className="hint">Vendors fill the standard form and email it. Upload it here every time parts come back from a vendor.</p>
+        <p className="hint">Vendors fill the standard form and email it. Upload it here every time parts come back from a vendor. New rows are added to the stored records. A row with the same vendor, process, LOT, sub-batch, batch, basket and sent-to replaces the old one.</p>
         {FILES.map((f) => (
           <div key={f.kind} className="upload-row">
             <span>{f.label}</span>
             <a href={`./templates/${f.kind}_template.csv`} download>Template</a>
-            <input type="file" accept=".csv" disabled={busy} onChange={(e) => upload(f.kind, e.target.files[0])} />
+            <input type="file" accept=".csv" disabled={busy} onChange={(e) => { upload(f.kind, e.target.files[0]); e.target.value = ''; }} />
           </div>
         ))}
+        <label className="hint"><input type="checkbox" checked={replaceAll} onChange={(e) => setReplaceAll(e.target.checked)} /> Replace all stored vendor records with the next file (use for a full corrected list)</label>
         <h3>MES files</h3>
         <p className="hint">Attach the 3 MES exports for the affected LOTs to each case issue. TraceGap reads them from the issue. Templates:{' '}
           {MES_TEMPLATES.map((t, i) => <span key={t.kind}>{i ? ' · ' : ''}<a href={`./templates/${t.kind}_template.csv`} download>{t.label}</a></span>)}
@@ -130,11 +154,16 @@ export default function GlobalPage() {
         </p>
         {result && (
           <div className={`msg ${result.ok ? 'ok' : 'error'}`}>
-            {result.ok ? `Saved ${result.rows} rows.` : 'Not saved. Fix the errors below.'}
+            {result.ok
+              ? (result.replace
+                ? `Replaced all records with ${result.rows} rows.`
+                : `Saved: ${result.added ?? result.rows} new, ${result.updated ?? 0} updated, ${result.unchanged ?? 0} already stored. Total ${result.total ?? '–'} rows.`)
+              : 'Not saved. Fix the errors below.'}
             <ul>{(result.issues ?? []).map((i, k) => <li key={k}>{i.level}{i.row ? ` row ${i.row}` : ''}: {i.message}</li>)}</ul>
           </div>
         )}
       </section>
+      <VendorRecords reloadKey={dataVersion} />
       <section>
         <h3>Task owners by role</h3>
         <p className="hint">TraceGap assigns each action sub-task to the owner of its role. Jira emails them. Empty = the person who creates the sub-tasks.</p>

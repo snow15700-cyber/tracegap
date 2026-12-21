@@ -23,7 +23,7 @@ export async function createActionTasks(parentKey, tasks) {
         project: { id: projectId },
         parent: { key: parentKey },
         issuetype: { id: subtask.id },
-        summary: `[TraceGap] ${t.action} – ${t.location} (${t.qty.toLocaleString('en-US')} pcs)`,
+        summary: `[Action] ${t.action} – ${t.location} (${t.qty.toLocaleString('en-US')} pcs)`,
         description: { type: 'doc', version: 1, content },
         duedate: t.due,
         ...(t.assignee ? { assignee: { accountId: t.assignee } } : {}),
@@ -181,7 +181,7 @@ export async function writeResultFields(issueKey, values) {
 
 // JQL로 TraceGap 사건 찾기 (전역 페이지 현황판)
 export async function searchCases(jql) {
-  const res = await api.asApp().requestJira(route`/rest/api/3/search/jql?jql=${jql}&fields=summary,status,duedate&maxResults=50`);
+  const res = await api.asApp().requestJira(route`/rest/api/3/search/jql?jql=${jql}&fields=summary,status,duedate,assignee&maxResults=50`);
   if (!res.ok) throw new Error(`Search failed (${res.status})`);
   return (await res.json()).issues ?? [];
 }
@@ -201,11 +201,12 @@ export async function linkIssues(fromKey, toKey) {
 }
 
 // 일반 이슈 만들기 (하위 작업이 아닌 것). 유형은 작업 → 스토리 순서로 찾아요.
-export async function createIssue(projectId, { summary, text, assignee, due, labels = [], parentKey = null }) {
+export async function createIssue(projectId, { summary, text, assignee, due, labels = [], parentKey = null, preferType = null }) {
   const types = await (await api.asApp().requestJira(route`/rest/api/3/issuetype/project?projectId=${projectId}`)).json();
+  const preferred = preferType ? types.find((t) => !t.subtask && t.hierarchyLevel === 0 && preferType.test(t.name)) : null;
   const pick = parentKey
     ? types.find((t) => t.subtask)
-    : types.find((t) => !t.subtask && t.hierarchyLevel === 0 && /^(task|작업)$/i.test(t.name)) ?? types.find((t) => !t.subtask && t.hierarchyLevel === 0 && /story|스토리/i.test(t.name)) ?? types.find((t) => !t.subtask && t.hierarchyLevel === 0);
+    : preferred ?? types.find((t) => !t.subtask && t.hierarchyLevel === 0 && /^(task|작업)$/i.test(t.name)) ?? types.find((t) => !t.subtask && t.hierarchyLevel === 0 && /story|스토리/i.test(t.name)) ?? types.find((t) => !t.subtask && t.hierarchyLevel === 0);
   if (!pick) throw new Error('No usable issue type in this project.');
   const body = {
     fields: {
@@ -238,4 +239,24 @@ export async function listIssueTypeNames() {
   const res = await api.asApp().requestJira(route`/rest/api/3/issuetype`);
   if (!res.ok) return [];
   return (await res.json()).map((t) => t.name);
+}
+
+// 패널의 "Close case" 버튼: 완료 단계로 옮겨요. 종결 검사기가 막으면 그 이유를 돌려줘요.
+export async function closeIssueAsUser(issueKey) {
+  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/transitions`);
+  if (!res.ok) throw new Error(`Could not read transitions (${res.status})`);
+  const { transitions } = await res.json();
+  const t = transitions.find((x) => x.to?.statusCategory?.key === 'done');
+  if (!t) throw new Error('No transition to a Done status from here.');
+  const post = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/transitions`, { method: 'POST', headers: json, body: JSON.stringify({ transition: { id: t.id } }) });
+  if (post.ok) return { ok: true, status: t.to?.name };
+  const body = await post.json().catch(() => ({}));
+  return { ok: false, message: [...(body.errorMessages ?? []), ...Object.values(body.errors ?? {})].join(' ') || `Blocked (${post.status})` };
+}
+
+export async function issueStatus(issueKey) {
+  const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}?fields=status`);
+  if (!res.ok) return null;
+  const st = (await res.json()).fields?.status;
+  return st ? { name: st.name, category: st.statusCategory?.key } : null;
 }
