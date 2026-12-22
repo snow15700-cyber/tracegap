@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-21 (4) – Rovo wording fixes (after test on demo site)
+
+- Vendor request now says "N earlier case(s) with your process (all symptoms)" so it does not conflict with the past-case answer (same symptom only).
+- Agent offers to draft the vendor request itself; next-step text names the real "Create action sub-tasks" button.
+
+## 2026-12-21 (3) – Rovo agent: 3 skills
+
+- **Case status** (`get-case-status`): on a case issue, Rovo explains why a batch is the top candidate, the
+  confirmed cause, quantities, trace rate, open sub-tasks (with overdue flags) and what is missing before closing.
+- **Past cases** (`search-past-cases`): with no filters on a case issue it searches cases like the current one
+  (vendor, process, symptom) and returns the recurrence count, last case, average days to close and affected qty.
+  Process names match in English or Korean (heat_treat / Heat treatment / 열처리).
+- **Vendor corrective action request** (`draft-vendor-request` + `post-vendor-request`): after the cause is
+  confirmed, Rovo shows a request draft (batch, suspect qty, earlier cases, reply date). With the user's
+  confirmation it is added as a comment on the vendor sub-task (or the case issue).
+- Numbers are always computed by the app (`src/engine/rovotext.js`); `npm run check:rovo` checks them.
+
 ## 2026-12-21 (2) – Screen redesign
 
 - **Issue panel** – summary cards at the top (cause, suspect total + trace rate, unverified now vs. initially

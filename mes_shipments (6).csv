@@ -1,0 +1,4 @@
+box,lot,sub_batch,customer,qty,ship_date
+BOX-001,P-001,BK-01,Customer A,3000,2026-12-04
+BOX-009,P-001,BK-03,Customer A,2000,2026-12-04
+BOX-005,P-002,SR-302,Customer B,4000,2026-12-05

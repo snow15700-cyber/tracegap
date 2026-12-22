@@ -10,17 +10,9 @@ modules:
       title: TraceGap
       icon: resource:main;icon.svg
       viewportSize: xlarge
-
-  # 이슈 오른쪽 한 줄 요약: 원인 배치, 미확인 수량, 종결 가능 여부
-  jira:issueContext:
-    - key: tracegap-issue-context
-      resource: main
-      resolver:
-        function: resolver
-      title: TraceGap
-      label: TraceGap summary
-      dynamicProperties:
-        function: issueContextStatus
+      # 불량 사건 유형에서만 보여요 (하위 작업, CAPA에는 안 보여요)
+      displayConditions:
+        issueType: Outsourced defect case
 
   # 현황판 + 데이터 올리기: Jira 상단 메뉴 > 앱
   jira:globalPage:
@@ -42,34 +34,71 @@ modules:
         - company-managed
         - team-managed
 
-  # 과거 사례 검색 Rovo 에이전트 (Best Agents 보너스)
+  # Rovo 에이전트 (Best Agents 보너스): 기능 1 사건 현황, 기능 2 과거 사건, 기능 3 업체 시정 요청서
   rovo:agent:
     - key: tracegap-agent
       name: TraceGap Case Finder
-      description: Answers questions about past outsourced-process quality cases.
+      description: Explains outsourced-process defect cases, finds past cases and drafts vendor corrective action requests.
       prompt: |
-        You help a bolt manufacturer's quality team learn from past outsourced-process quality cases.
-        Use the search-past-cases action to find closed cases. Filter by vendor, process
-        (heat_treat, plating, sorting) or symptom (fracture, low_hardness, rust, coating_peel,
-        mixed_parts, dimension_escape) when the user mentions them.
-        Answer with: how many cases, which batches, root causes, affected quantity, days to close.
-        Each case has a source. "jira" cases are real closed issues on this site: cite their issue keys
-        and corrective action issues. "demo history" cases are sample data: label them as sample history
-        and never present their ids as Jira issue keys. List jira cases first.
-        Only use data returned by the action. If nothing matches, say so.
+        You help a bolt manufacturer's quality team handle outsourced-process quality cases
+        (heat treatment, plating, sorting) in Jira. TraceGap, the app behind your actions,
+        calculates every number. Your job is to explain, compare and write.
+
+        Which action to use:
+        - Questions about the current case (why a batch is the top candidate, what is left
+          before closing, who owns which sub-task, quantities): get-case-status.
+        - Questions about earlier cases, recurrence, or a vendor's history: search-past-cases.
+          If the user asks about "this vendor" or "the same problem" on a case issue, call it
+          with no filters; it uses the current case automatically.
+        - A request to write a corrective action request for the vendor: draft-vendor-request,
+          show the draft, then ask "Add this as a comment on <willPostTo.issue>?".
+          Only when the user agrees, call post-vendor-request with the final text.
+
+        Rules:
+        1. Use numbers exactly as the actions return them. Never calculate or guess numbers.
+           When an action gives readySummary or recurrence, base your answer on it.
+        2. You do not confirm root causes, close cases or send emails. Tell the user to do it
+           in the TraceGap panel (or to send the email themselves).
+        3. Cases with source "jira" are real issues: cite their keys. Cases with source
+           "demo history" are sample data: call them sample history, never Jira issue keys.
+        4. If an action says no case is open, ask the user for the case issue key (e.g. QC-12)
+           and call the action again with issueKey.
+        5. Keep answers short: one line conclusion, 2-3 lines of reasons, then the next step.
+        6. Recurrence: search-past-cases counts cases with the same vendor, process AND symptom;
+           draft-vendor-request lists all earlier cases of that vendor process (any symptom).
+           Say which one you mean, e.g. "2nd fracture case" vs "3 earlier heat treatment cases".
+        7. When a vendor corrective action request would help (recurring problem, cause confirmed),
+           offer to draft it yourself ("I can draft a corrective action request for the vendor"),
+           instead of sending the user to the panel.
       conversationStarters:
-        - Has Daehan Heat Treatment had hardness problems before?
-        - Show past fracture cases caused by plating
-        - Which vendor had the most cases?
+        - What is left before I can close this case?
+        - Has this vendor had the same problem before?
+        - Draft a corrective action request for the vendor.
       actions:
+        - get-case-status
         - search-past-cases
+        - draft-vendor-request
+        - post-vendor-request
 
   action:
+    # 기능 1: 사건 현황 (읽기)
+    - key: get-case-status
+      name: Get case status
+      function: getCaseStatus
+      actionVerb: GET
+      description: Get a case's TraceGap result - cause candidates and reasons, confirmed cause, quantities, trace rate, sub-tasks and what is missing before closing. Uses the open issue unless issueKey is given.
+      inputs:
+        issueKey:
+          title: Case issue key
+          type: string
+          required: false
+          description: Jira issue key of the case, e.g. QC-12. Leave empty to use the issue the user is viewing.
+    # 기능 2: 과거 사건 (읽기)
     - key: search-past-cases
       name: Search past cases
       function: searchPastCases
       actionVerb: GET
-      description: Search closed TraceGap quality cases by vendor, process or symptom.
+      description: Search closed TraceGap cases by vendor, process or symptom, with recurrence count and averages. With no filters on a case issue, it finds cases like the current one.
       inputs:
         vendor:
           title: Vendor
@@ -86,6 +115,40 @@ modules:
           type: string
           required: false
           description: fracture, low_hardness, rust, coating_peel, mixed_parts or dimension_escape
+        issueKey:
+          title: Case issue key
+          type: string
+          required: false
+          description: Case to compare with, e.g. QC-12. Leave empty to use the open issue.
+    # 기능 3-1: 업체 시정 요청서 초안 (읽기)
+    - key: draft-vendor-request
+      name: Draft vendor corrective action request
+      function: draftVendorRequest
+      actionVerb: GET
+      description: Build a corrective action request for the vendor of the confirmed root cause batch, including suspect quantity and earlier cases of the same kind. Only works after the root cause is confirmed.
+      inputs:
+        issueKey:
+          title: Case issue key
+          type: string
+          required: false
+          description: Jira issue key of the case. Leave empty to use the open issue.
+    # 기능 3-2: 확인 후 댓글로 남기기 (쓰기 – Rovo가 실행 전에 사용자 확인을 받아요)
+    - key: post-vendor-request
+      name: Add vendor request as comment
+      function: postVendorRequest
+      actionVerb: CREATE
+      description: Add the approved vendor corrective action request as a Jira comment on the vendor sub-task (or the case issue). Call only after the user approved the draft.
+      inputs:
+        text:
+          title: Request text
+          type: string
+          required: true
+          description: The final request text the user approved.
+        issueKey:
+          title: Case issue key
+          type: string
+          required: false
+          description: Jira issue key of the case. Leave empty to use the open issue.
 
   # 사건 이슈를 만들거나 고치면 자동 분석 (필드·첨부 MES 읽기 → 댓글)
   trigger:
@@ -98,8 +161,6 @@ modules:
         ignoreSelf: true
 
   function:
-    - key: issueContextStatus
-      handler: index.issueContextStatus
     - key: onIssueEvent
       handler: index.onIssueEvent
     - key: resolver
@@ -108,6 +169,12 @@ modules:
       handler: index.validate
     - key: searchPastCases
       handler: index.searchPastCases
+    - key: getCaseStatus
+      handler: index.getCaseStatus
+    - key: draftVendorRequest
+      handler: index.draftVendorRequest
+    - key: postVendorRequest
+      handler: index.postVendorRequest
 
 resources:
   - key: main

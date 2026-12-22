@@ -1,19 +1,19 @@
 {
-  "name": "tracegap",
-  "version": "0.1.0",
+  "name": "tracegap-ui",
   "private": true,
+  "version": "0.1.0",
   "type": "module",
-  "description": "TraceGap: outsourced-process defect cause & impact tracing for Jira (Atlassian Forge, Codegeist 2026)",
   "scripts": {
-    "check": "node scripts/check-demo.js",
-    "sample": "node scripts/bundle-sample.js",
-    "build:ui": "npm --prefix static/app run build",
-    "setup": "npm install && npm --prefix static/app install && npm run sample && npm run build:ui",
-    "lint": "forge lint"
+    "build": "vite build",
+    "dev": "vite"
   },
   "dependencies": {
-    "@forge/api": "^7.0.0",
-    "@forge/kvs": "^1.0.0",
-    "@forge/resolver": "^1.7.0"
+    "@forge/bridge": "^5.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.0.0",
+    "vite": "^8.0.0"
   }
 }

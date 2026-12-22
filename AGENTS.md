@@ -1,6 +1,6 @@
 # Notes for AI coding assistants
 
-Read `docs/HANDOFF.md` first (Korean, current status + Jira setup + remaining work). Plans: `docs/plan/`.
+Demo site: one-atlas-z0z9y.atlassian.net (Forge demo site with Rovo). Read `docs/HANDOFF.md` first (Korean, current status + Jira setup + remaining work). Plans: `docs/plan/`.
 
 ## Project
 TraceGap: Atlassian Forge app for Jira (Codegeist 2026, deadline 2026-12-22 12:00 PT).
@@ -17,7 +17,9 @@ Finds the outsourced batch (heat treat / plating / sorting) behind a bolt defect
 - `src/analyze.js` + `src/trigger.js`: issue created/updated trigger, debounced 8 s via KVS, one status comment edited in place.
 - `src/followup.js`: on Done, creates vendor corrective-action Task (30 d) + verification sub-task (90 d).
 - `src/validator.js`: jira:workflowValidator (Preview). `src/rovo.js`: Rovo action search-past-cases.
-- `src/context.js`: dynamicProperties for jira:issueContext.
+- `src/context.js` / `ContextSummary.jsx`: old jira:issueContext summary; the module was removed from manifest in update15 (files kept).
+- Rovo: `src/rovo.js` actions get-case-status, search-past-cases, draft-vendor-request, post-vendor-request; text and numbers in `src/engine/rovotext.js` (`npm run check:rovo`).
+- Issue panel shows only on work type "Outsourced defect case" (displayConditions). Global page = 4 tabs: Data Health, Import & Validate, Vendor Records, Settings.
 - `src/engine/merge.js`: vendor-record upload merges into stored records (key = vendor+process+in_lot+in_sub_batch+out_batch+out_basket+sent_to); `VendorRecords.jsx` lists them.
 - Issue panel = summary cards + 3 tabs; `closeCase` resolver transitions as the user. Work item prefixes `[Action]`, `[CAPA]`, `[Verification]`.
 - `CHANGELOG.md` = change history; `docs/JUDGE_SETUP.md` = English install guide for judges.

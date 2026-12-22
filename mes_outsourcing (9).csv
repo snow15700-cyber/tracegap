@@ -1,0 +1,7 @@
+lot,process,vendor,qty_out,qty_in,date_out,date_in
+P-001,heat_treat,Daehan Heat Treatment,10000,10000,2026-11-27,2026-11-29
+P-002,heat_treat,Daehan Heat Treatment,8000,8000,2026-11-27,2026-11-29
+P-001,plating,Hanbit Plating,10000,10000,2026-11-29,2026-12-01
+P-002,plating,Hanbit Plating,8000,8000,2026-11-29,2026-12-01
+P-001,sorting,Jeongmil Sorting,10000,9500,2026-12-01,2026-12-03
+P-002,sorting,Jeongmil Sorting,8000,5000,2026-12-01,2026-12-03
