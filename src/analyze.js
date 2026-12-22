@@ -1,28 +1,35 @@
 // ②③ 사건 이슈 자동 분석
 // 이슈 필드(현상, 불량·정상 상자)와 첨부한 MES 파일을 읽고 → 형식 검사 → 원인 후보 계산 → 댓글
+import { createHash } from 'node:crypto';
 import { buildDataset, findCauseCandidates, readCaseFields, readMesFiles, MES_SPECS } from './engine/index.js';
 import { getRaw, getCase, saveCase } from './storage.js';
-import { readIssue, readCsvAttachments, upsertComment, addComment, moveToStatus, searchCases, linkIssues } from './jira.js';
+import { readIssue, readCsvAttachments, upsertComment, addComment, moveCaseToPhase } from './jira.js';
 
 export const CASE_TYPE = /outsourced defect|외주\s*불량/i;
-export const STATUS_ANALYZING = [/분석/, /analy/i];
+export const vendorFingerprint = (raw) => createHash('sha256').update(JSON.stringify(raw?.vendorRecords ?? [])).digest('hex');
+export function caseInputFingerprint(issue) {
+  const input = readCaseFields(issue.fields, issue.names);
+  const attachments = (issue.fields?.attachment ?? []).filter(a => /\.csv$/i.test(a.filename));
+  return JSON.stringify({ s: input.symptom, d: input.defectiveBoxes, g: input.goodBoxes, a: attachments.map(a => a.id) });
+}
 
 // 이 사건의 계산용 데이터: 공용 업체 기록 + 이 이슈에 첨부한 MES 파일 (없으면 공용 MES)
 export function caseDataset(raw, caseMes) {
-  return buildDataset({ ...raw, ...(caseMes ?? {}) });
+  return buildDataset({ ...raw, lots: [], outsourcing: [], shipments: [], ...(caseMes ?? {}) });
 }
 
 // source: 'event' (이슈 생성·수정 시 자동) | 'button' (패널 버튼)
-export async function analyzeCase(issueKey, { source = 'button' } = {}) {
+export async function analyzeCase(issueKey, { source = 'button', mesMappings } = {}) {
   const issue = await readIssue(issueKey);
   const typeName = issue.fields?.issuetype?.name ?? '';
   const input = readCaseFields(issue.fields, issue.names);
-  const isCase = CASE_TYPE.test(typeName) || input.found.includes('symptom');
-  if (source === 'event' && !isCase) return { skipped: 'not a case issue' };
+  const isCase = CASE_TYPE.test(typeName);
+  if (!isCase) return { skipped: 'not a case issue' };
+  if (issue.fields?.status?.statusCategory?.key === 'done') return { skipped: 'case closed', error: 'Closed cases cannot be re-analyzed.' };
 
   const prev = (await getCase(issueKey)) ?? {};
   const csvAttachments = (issue.fields?.attachment ?? []).filter((a) => /\.csv$/i.test(a.filename));
-  const fingerprint = JSON.stringify({ s: input.symptom, d: input.defectiveBoxes, g: input.goodBoxes, a: csvAttachments.map((a) => a.id) });
+  const fingerprint = caseInputFingerprint(issue);
   if (source === 'event') {
     if (prev.fingerprint === fingerprint) return { skipped: 'nothing changed' };
     if (prev.cause) {
@@ -45,19 +52,25 @@ export async function analyzeCase(issueKey, { source = 'button' } = {}) {
   if (!input.defectiveBoxes.length) missing.push('Defective boxes');
   if (missing.length) {
     if (source === 'event') await say([`TraceGap: please fill ${missing.join(' and ')} on this issue. Analysis starts automatically when they are filled.`]);
-    await saveCase(issueKey, { ...prev, fingerprint, issueInput: input, statusCommentId: commentId });
+    await saveCase(issueKey, { ...prev, fingerprint, issueInput: input, inputChanged: true, statusCommentId: commentId });
     return { ok: false, missing };
   }
 
   // 2) 첨부한 MES 파일 형식 검사
-  const files = await readCsvAttachments(csvAttachments);
-  const mesCheck = readMesFiles(files);
+  let files;
+  try { files = await readCsvAttachments(csvAttachments); }
+  catch (e) {
+    await saveCase(issueKey, { ...prev, fingerprint, inputChanged: true });
+    return { ok: false, error: e.message };
+  }
+  const mappings = mesMappings ?? prev.mesMappings ?? {};
+  const mesCheck = readMesFiles(files, mappings);
   if (!mesCheck.ok) {
     await say([
       'TraceGap: the attached MES file(s) have errors. Fix the file, attach it again, and analysis will re-run.',
       ...mesCheck.issues.slice(0, 15).map((i) => `• ${i.file}${i.row ? ` row ${i.row}` : ''}: ${i.message}`),
     ]);
-    await saveCase(issueKey, { ...prev, fingerprint, issueInput: input, mesCheck, statusCommentId: commentId });
+    await saveCase(issueKey, { ...prev, fingerprint, issueInput: input, mesCheck, mesMappings: mappings, inputChanged: true, statusCommentId: commentId });
     return { ok: false, mesCheck };
   }
 
@@ -68,7 +81,7 @@ export async function analyzeCase(issueKey, { source = 'button' } = {}) {
       `TraceGap: waiting for MES files. Attach ${missingMes.join(', ')} (CSV) to this issue. Analysis starts automatically when all 3 are attached.`,
       mesCheck.files.length ? `Attached so far: ${mesCheck.files.map((f) => f.fileName).join(', ')}` : 'Attached so far: none',
     ]);
-    await saveCase(issueKey, { ...prev, fingerprint, issueInput: input, mesCheck, statusCommentId: commentId });
+    await saveCase(issueKey, { ...prev, fingerprint, issueInput: input, mesCheck, mesMappings: mappings, inputChanged: true, statusCommentId: commentId });
     return { ok: false, missingMes };
   }
 
@@ -79,24 +92,43 @@ export async function analyzeCase(issueKey, { source = 'button' } = {}) {
     throw new Error('No vendor records yet. Upload them on the TraceGap page first.');
   }
   const ds = caseDataset(raw, mesCheck.mes);
+  const overlap = input.defectiveBoxes.filter((b) => input.goodBoxes.includes(b));
+  const absent = [...input.defectiveBoxes, ...input.goodBoxes].filter((box) => !ds.shipments.some((s) => s.box === box));
+  if (overlap.length) {
+    const error = `Box IDs cannot be both defective and good: ${overlap.join(', ')}`;
+    await say([error]);
+    await saveCase(issueKey, { ...prev, fingerprint, issueInput: input, mesCheck, mesMappings: mappings, inputChanged: true, statusCommentId: commentId });
+    return { ok: false, error };
+  }
+  if (absent.length) {
+    await say([`TraceGap: box IDs not found in attached shipments: ${absent.join(', ')}. Check the data before analysis.`]);
+    await saveCase(issueKey, { ...prev, fingerprint, issueInput: input, mesCheck, mesMappings: mappings, inputChanged: true, statusCommentId: commentId });
+    return { ok: false, error: `Box IDs not found in shipments: ${absent.join(', ')}` };
+  }
+  if (prev.cause &&
+      (JSON.stringify(prev.caseMes) !== JSON.stringify(mesCheck.mes) ||
+       JSON.stringify(prev.input) !== JSON.stringify({ symptom: input.symptom, defectiveBoxes: input.defectiveBoxes, goodBoxes: input.goodBoxes }))) {
+    const error = 'Case evidence changed after the cause was confirmed. Restore the original evidence or open a new case; confirmed scope and actions must not be reused for different evidence.';
+    await say([error]);
+    await saveCase(issueKey, { ...prev, fingerprint, mesCheck, mesMappings: mappings, inputChanged: true, statusCommentId: commentId });
+    return { ok: false, error };
+  }
+  const unknownProcesses = [...new Set(ds.outsourcing.map((r) => r.process))].filter((p) => !ds.config.processes.some((known) => known.id === p));
+  if (unknownProcesses.length) {
+    const error = `Unknown outsourcing process codes: ${unknownProcesses.join(', ')}. Use the configured process codes.`;
+    await say([error]);
+    await saveCase(issueKey, { ...prev, fingerprint, issueInput: input, mesCheck, mesMappings: mappings, inputChanged: true, statusCommentId: commentId });
+    return { ok: false, error };
+  }
   const symptomKnown = !!ds.symptomMap[input.symptom];
   const result = findCauseCandidates(ds, input);
   const top = result.candidates.slice(0, 3);
   const state = {
-    ...prev, fingerprint, issueInput: input, mesCheck, caseMes: mesCheck.mes,
+    ...prev, fingerprint, issueInput: input, mesCheck, mesMappings: mappings, caseMes: mesCheck.mes,
     input: { symptom: input.symptom, defectiveBoxes: input.defectiveBoxes, goodBoxes: input.goodBoxes },
-    candidates: result.candidates, analyzedAt: new Date().toISOString(), analyzedBy: source, inputChanged: false,
+    candidates: result.candidates, analyzedFingerprint: fingerprint, vendorFingerprint: vendorFingerprint(raw), analyzedAt: new Date().toISOString(), analyzedBy: source, inputChanged: false,
   };
-  // ⑧ 1순위 배치를 원인으로 확정한 다른 진행 중 사건이 있으면 연결
-  let related = [];
-  if (top[0]) {
-    try {
-      related = (await searchCases(`labels = "cause-${top[0].batch}" AND key != ${issueKey} AND statusCategory != Done`)).map((i) => i.key);
-      for (const k of related) await linkIssues(issueKey, k);
-      state.linkedCases = related;
-    } catch (e) { console.warn('related search failed', e); }
-  }
-
+  // Recurrence links are established only after a person confirms the cause.
   const usedMes = mesCheck.files.map((f) => `${f.fileName} (${f.rows} rows)`).join(', ');
   await say([
     top.length
@@ -107,11 +139,10 @@ export async function analyzeCase(issueKey, { source = 'button' } = {}) {
     `Input: symptom ${input.symptom}${symptomKnown ? '' : ' (unknown symptom – all processes checked)'}, defective ${input.defectiveBoxes.join(', ')}${input.goodBoxes.length ? `, good ${input.goodBoxes.join(', ')}` : ''}.`,
     `MES files: ${usedMes}.`,
     ...(prev.cause && top[0] && top[0].batch !== prev.cause.batch ? [`Note: the confirmed cause is ${prev.cause.batch}, but the new #1 is ${top[0].batch}. Review the evidence before closing.`] : []),
-    ...(related.length ? [`Same batch ${top[0].batch} is the confirmed cause of open case(s) ${related.join(', ')} – linked. It may be the same root cause.`] : []),
     'Open the TraceGap panel on this issue to review the evidence and confirm the root cause.',
   ]);
   state.statusCommentId = commentId;
   await saveCase(issueKey, state);
-  const moved = prev.cause ? null : await moveToStatus(issueKey, STATUS_ANALYZING); // 확정 뒤 재분석이면 단계는 그대로
-  return { ok: true, candidates: result.candidates, moved, state };
+  const workflow = !prev.cause && top.length ? await moveCaseToPhase(issueKey, 'prepare') : null;
+  return { ok: true, candidates: result.candidates, workflow, state };
 }

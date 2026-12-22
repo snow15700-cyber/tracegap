@@ -5,7 +5,7 @@
 import { getCase, saveCase } from './storage.js';
 import { checkClosure } from './engine/index.js';
 import { syncTasksFromJira, readIssue } from './jira.js';
-import { CASE_TYPE } from './analyze.js';
+import { CASE_TYPE, caseInputFingerprint } from './analyze.js';
 
 export async function validate({ issue }) {
   const state = await getCase(issue.key);
@@ -18,6 +18,10 @@ export async function validate({ issue }) {
     }
     return { result: true };
   }
+  if (state.inputChanged || !state.tasks?.length) return { result: false, errorMessage: 'TraceGap: evidence changed or no action tasks exist. Review the case before closing.' };
+  try {
+    if (caseInputFingerprint(await readIssue(issue.key)) !== (state.analyzedFingerprint ?? state.fingerprint)) return { result: false, errorMessage: 'TraceGap: issue fields or MES attachments changed. Review the case before closing.' };
+  } catch { return { result: false, errorMessage: 'TraceGap: current case evidence could not be verified. Try again.' }; }
   const tasks = await syncTasksFromJira(state.tasks);
   const check = checkClosure(tasks);
   await saveCase(issue.key, { ...state, tasks, closure: check });

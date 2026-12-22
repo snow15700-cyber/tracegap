@@ -12,6 +12,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function onIssueEvent(event) {
   const key = event?.issue?.key;
   if (!key) return;
+  // Closure from Jira's status menu/board must not wait for the analysis debounce.
+  // A durable claim shared with the resolver prevents duplicate creation.
+  try {
+    const capa = await createCorrectiveAction(key);
+    if (capa) { console.log('TraceGap CAPA created after Jira closure.'); return; }
+  } catch (e) {
+    console.error('TraceGap CAPA follow-up needs reconciliation', e);
+    return;
+  }
   const token = `${Date.now()}-${Math.random()}`;
   await kvs.set(`pending:${key}`, token);
   await sleep(WAIT_MS);

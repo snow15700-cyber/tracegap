@@ -1,18 +1,20 @@
 // Jira에 하위 작업 만들기 (위치마다 하나씩)
 import apiPkg, { route } from '@forge/api';
+import { projectKeyValid, roleIds, collectActors, eligibleMembers } from './engine/space-members.js';
+import { phaseTransition, phaseName, matchesPhase } from './engine/workflow-phase.js';
 
 const api = apiPkg.asApp ? apiPkg : apiPkg.default;
 
 // tasks에는 assignee(accountId), due(YYYY-MM-DD), extraText(업체 메일 문장 등)가 들어 있어요
-export async function createActionTasks(parentKey, tasks) {
+export async function createActionTasks(parentKey, tasks, onCreated=async()=>{}) {
   const parent = await (await api.asApp().requestJira(route`/rest/api/3/issue/${parentKey}?fields=project`)).json();
   const projectId = parent.fields.project.id;
   // 프로젝트의 하위 작업 유형 찾기
   const types = await (await api.asApp().requestJira(route`/rest/api/3/issuetype/project?projectId=${projectId}`)).json();
   const subtask = types.find((t) => t.subtask);
-  if (!subtask) throw new Error('This project has no sub-task issue type.');
+  if (!subtask) throw Object.assign(new Error('This project has no sub-task issue type.'),{definitive:true});
   const keys = [];
-  for (const t of tasks) {
+  for (const [i,t] of tasks.entries()) {
     const text = [`Location: ${t.location}`, `Qty: ${t.qty}`, `LOT / sub-batch: ${t.lots.join(', ')}`, `Owner role: ${t.role}`, `Due: ${t.due}`,
       t.locationType === 'vendor' ? 'Attach the vendor quarantine photo to this sub-task, then mark it Done.' : 'Mark this sub-task Done when finished.',
       'Enter the confirmed quantity in the TraceGap panel of the parent issue.'].join('\n');
@@ -33,17 +35,19 @@ export async function createActionTasks(parentKey, tasks) {
     let res = await post(body);
     let json = await res.json();
     // 담당자를 넣을 수 없는 사람이거나, 마감일 칸이 화면에 없으면 그 값만 빼고 다시 만들어요
-    if (!res.ok && (json.errors?.assignee || json.errors?.duedate)) {
+    if (!res.ok && [400, 422].includes(res.status) && (json.errors?.assignee || json.errors?.duedate)) {
       if (json.errors.assignee) delete body.fields.assignee;
       if (json.errors.duedate) delete body.fields.duedate;
       res = await post(body);
       json = await res.json();
     }
     if (!res.ok && (json.errors?.parent || json.errors?.parentId)) {
-      throw new Error('This issue cannot have sub-tasks (Epics and sub-tasks cannot). Change the issue type to Story or Task, then try again.');
+      throw Object.assign(new Error('This issue cannot have sub-tasks. Check the case work type and try again.'),{definitive:res.status>=400&&res.status<500&&res.status!==408});
     }
-    if (!res.ok) throw new Error(`Create sub-task failed: ${JSON.stringify(json.errors ?? json)}`);
+    if (!res.ok) throw Object.assign(new Error(`Create sub-task failed: ${JSON.stringify(json.errors ?? json)}`),{definitive:res.status>=400&&res.status<500&&res.status!==408});
+    if(typeof json.key!=='string'||!json.key)throw new Error('Jira returned no issue key after creation.');
     keys.push(json.key);
+    await onCreated(i,json.key);
   }
   return keys;
 }
@@ -69,14 +73,50 @@ export async function syncTasksFromJira(tasks) {
   );
 }
 
-// 사이트 사용자 목록 (역할별 담당자 고르기용). 사람 계정만.
-export async function listUsers() {
-  const res = await api.asApp().requestJira(route`/rest/api/3/users/search?maxResults=100`);
-  if (!res.ok) throw new Error(`Could not read users (${res.status})`);
-  const users = await res.json();
-  return users.filter((u) => u.accountType === 'atlassian' && u.active).map((u) => ({ accountId: u.accountId, displayName: u.displayName }));
+// Read only as the signed-in administrator; never substitute site-wide users.
+async function userJson(url, description) {
+  const res = await api.asUser().requestJira(url);
+  if (!res.ok) throw new Error(`${description} failed (${res.status}). Use an account with space administration and user browsing permissions.`);
+  return res.json();
 }
-
+export async function listOwnerSpaces() {
+  const spaces = [];
+  for (let startAt = 0; startAt < 1000;) {
+    const page = await userJson(route`/rest/api/3/project/search?startAt=${startAt}&maxResults=50`, 'Space list');
+    if (!Array.isArray(page.values)) throw new Error('Unexpected Jira space list.');
+    for (const p of page.values) if (projectKeyValid(p.key) && typeof p.name === 'string') spaces.push({ key:p.key, name:p.name });
+    if (page.isLast || (Number.isFinite(page.total) && startAt + page.values.length >= page.total)) return spaces;
+    if (!page.values.length) return spaces;
+    startAt += page.values.length;
+  }
+  throw new Error('Too many spaces to list. Contact the site administrator.');
+}
+export async function listSpaceMembers(projectKey) {
+  if (!projectKeyValid(projectKey)) throw new Error('Select a valid Jira space.');
+  const project = await userJson(route`/rest/api/3/project/${projectKey}`, 'Space details');
+  if (!project?.id || project.key !== projectKey) throw Error('Jira returned a different space.');
+  const types = await userJson(route`/rest/api/3/issuetype/project?projectId=${project.id}`, 'Space work types');
+  if (!Array.isArray(types) || !types.some(t => /outsourced defect|외주\s*불량/i.test(t.name ?? ''))) throw new Error('Select the space containing the Outsourced defect case work type.');
+  const roleMap = await userJson(route`/rest/api/3/project/${projectKey}/role`, 'Space roles');
+  const ids = roleIds(roleMap);
+  if (ids.length > 100) throw new Error('Too many space roles to verify.');
+  const roles = [];
+  for (const id of ids) roles.push(await userJson(route`/rest/api/3/project/${projectKey}/role/${id}?excludeInactiveUsers=true`, 'Space role members'));
+  const actors = collectActors(roles);
+  if (actors.ids.length > 300) throw new Error('Too many directly registered people to verify in one request.');
+  const users = [];
+  // Individual account lookups keep the scope to the explicitly listed role actors.
+  // Bound concurrency; failures stop the lookup rather than returning a misleading partial list.
+  for (let i=0;i<actors.ids.length;i+=8) {
+    const batch=actors.ids.slice(i,i+8);
+    users.push(...await Promise.all(batch.map(async accountId => {
+      const u=await userJson(route`/rest/api/3/user?accountId=${accountId}`, 'Space member details');
+      if (u.accountId !== accountId) throw new Error('Jira returned a different space member.');
+      return u;
+    })));
+  }
+  return { space:{key:project.key,name:project.name}, users:eligibleMembers(users, actors.ids), groupActors:actors.groups };
+}
 // 원인 확정을 이슈 기록에 남겨요: 댓글(확정한 사람 멘션) + 라벨(검색·필터용)
 export async function recordConfirmation(issueKey, { cause, vendor, accountId, trace }) {
   const pctText = `${Math.round((trace?.traceRate ?? 0) * 1000) / 10}%`;
@@ -90,7 +130,7 @@ export async function recordConfirmation(issueKey, { cause, vendor, accountId, t
   await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(comment) });
 
   // 라벨은 띄어쓰기를 못 써서 - 로 바꿔요 (예: vendor-Daehan-Heat-Treatment)
-  const labels = ['tracegap', `cause-${cause.batch}`, ...(vendor ? [`vendor-${vendor}`] : [])].map((l) => l.replace(/\s+/g, '-'));
+  const labels = ['tracegap', `cause-${cause.batch}`.replace(/[^a-zA-Z0-9_.-]/g, '-'), ...(vendor ? [`vendor-${vendor}`] : [])].map((l) => l.replace(/\s+/g, '-'));
   await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ update: { labels: labels.map((l) => ({ add: l })) } }),
@@ -111,9 +151,11 @@ export async function readIssue(issueKey) {
 export async function readCsvAttachments(attachments) {
   const out = [];
   for (const a of attachments ?? []) {
-    if (!/\.csv$/i.test(a.filename) || a.size > 2_000_000) continue;
+    if (!/\.csv$/i.test(a.filename)) continue;
+    if (a.size > 2_000_000) throw new Error(`Attachment ${a.filename} exceeds the 2 MB CSV limit`);
     const res = await api.asApp().requestJira(route`/rest/api/3/attachment/content/${a.id}`);
-    if (res.ok) out.push({ id: a.id, fileName: a.filename, text: await res.text() });
+    if (!res.ok) throw new Error(`Could not read attachment ${a.filename} (${res.status})`);
+    out.push({ id: a.id, fileName: a.filename, text: await res.text() });
   }
   return out;
 }
@@ -135,23 +177,31 @@ export async function upsertComment(issueKey, commentId, lines) {
   return addComment(issueKey, lines);
 }
 
-// 이름이 맞는 단계로 옮기기 (예: /분석|analy/i). 그런 단계가 없으면 아무것도 안 해요.
-export async function moveToStatus(issueKey, patterns) {
+// Only move to a verified destination phase. Never move a closed case backwards.
+export async function moveCaseToPhase(issueKey, phase) {
+  const warning = `Case data saved. Jira could not move it to "${phaseName(phase)}". Check the case workflow and board mapping.`;
   try {
+    const current = await issueStatus(issueKey);
+    if (!current) return { ok:false, warning };
+    if (current.category === 'done') return { ok:false, skipped:true };
     const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/transitions`);
-    if (!res.ok) return null;
+    if (!res.ok) return { ok:false, warning };
     const { transitions } = await res.json();
-    for (const re of patterns) {
-      const t = transitions.find((x) => re.test(x.to?.name ?? '') || re.test(x.name ?? ''));
-      if (t) {
-        await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/transitions`, { method: 'POST', headers: json, body: JSON.stringify({ transition: { id: t.id } }) });
-        return t.to?.name ?? t.name;
-      }
-    }
-  } catch (e) {
-    console.warn('moveToStatus failed', e);
+    if (!Array.isArray(transitions)) return { ok:false, warning };
+    const plan = phaseTransition(current, transitions, phase);
+    const legacyWarning = `Case data saved. Jira still uses the old workflow. Configure "${phaseName(phase)}" with its intended status category and board column.`;
+    if (plan.blocked) return { ok:false, skipped:true, warning };
+    if (plan.already) return { ok:true, status:current, ...(plan.legacy ? {warning:legacyWarning} : {}) };
+    if (!plan.transition) return { ok:false, warning };
+    const posted = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/transitions`, { method:'POST', headers:json, body:JSON.stringify({transition:{id:plan.transition.id}}) });
+    if (!posted.ok) return { ok:false, warning };
+    const after = await issueStatus(issueKey);
+    if (!matchesPhase(after, phase, true)) return {ok:false, warning};
+    return {ok:true, status:after, ...(plan.legacy ? {warning:legacyWarning}: {})};
+  } catch(e) {
+    console.warn('moveCaseToPhase failed',e);
+    return {ok:false, warning};
   }
-  return null;
 }
 
 // ⑥ 계산 결과를 이슈 필드에 적어요 (필드 이름으로 찾아요. 없는 필드는 건너뛰어요)
@@ -167,7 +217,9 @@ export async function writeResultFields(issueKey, values) {
   const fields = {};
   for (const [key, re] of Object.entries(RESULT_FIELDS)) {
     if (values[key] === undefined) continue;
-    const id = Object.entries(issue.names ?? {}).find(([, name]) => re.test(name))?.[0];
+    const matches = Object.entries(issue.names ?? {}).filter(([id, name]) => re.test(name) && Object.hasOwn(issue.fields ?? {}, id));
+    if (matches.length > 1) { console.warn(`Ambiguous result field: ${key}; skipping write`); continue; }
+    const id = matches[0]?.[0];
     if (!id) continue;
     const current = issue.fields?.[id];
     if (current === values[key]) continue; // 같은 값이면 다시 안 써요
@@ -204,6 +256,7 @@ export async function linkIssues(fromKey, toKey) {
 export async function createIssue(projectId, { summary, text, assignee, due, labels = [], parentKey = null, preferType = null }) {
   const types = await (await api.asApp().requestJira(route`/rest/api/3/issuetype/project?projectId=${projectId}`)).json();
   const preferred = preferType ? types.find((t) => !t.subtask && t.hierarchyLevel === 0 && preferType.test(t.name)) : null;
+  if (preferType && !preferred && !parentKey) throw new Error('Required Vendor corrective action work type is missing.');
   const pick = parentKey
     ? types.find((t) => t.subtask)
     : preferred ?? types.find((t) => !t.subtask && t.hierarchyLevel === 0 && /^(task|작업)$/i.test(t.name)) ?? types.find((t) => !t.subtask && t.hierarchyLevel === 0 && /story|스토리/i.test(t.name)) ?? types.find((t) => !t.subtask && t.hierarchyLevel === 0);

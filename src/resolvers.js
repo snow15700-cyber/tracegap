@@ -1,12 +1,17 @@
 // 화면(Custom UI)에서 invoke('이름')으로 부르는 백엔드 함수들
 import ResolverPkg from '@forge/resolver';
-import { buildDataset, parseCsv, findCauseCandidates, forwardTrace, compareLotMethod, validateVendorUpload, mergeVendorRecords, makeTasksFromTrace, checkClosure, ROLES, dueDate, vendorEmail } from './engine/index.js';
-import { getRaw, saveRaw, loadSample, getCase, saveCase, addHistory, getHistory, defaultRaw, getRoles, saveRoles } from './storage.js';
-import { createActionTasks, syncTasksFromJira, listUsers, recordConfirmation, moveToStatus, writeResultFields, searchCases, listFieldNames, listIssueTypeNames, RESULT_FIELDS, closeIssueAsUser, issueStatus } from './jira.js';
+import { buildDataset, forwardTrace, compareLotMethod, validateVendorUpload, mergeVendorRecords, makeTasksFromTrace, checkClosure, ROLES, dueDate, vendorEmail } from './engine/index.js';
+import { getRaw, saveRaw, getCase, saveCase, addHistory, getHistory, defaultRaw, getRoles, getRoleConfig, saveRoles } from './storage.js';
+import { createActionTasks, syncTasksFromJira, listOwnerSpaces, listSpaceMembers, recordConfirmation, moveCaseToPhase, writeResultFields, readIssue, searchCases, listFieldNames, listIssueTypeNames, RESULT_FIELDS, closeIssueAsUser, issueStatus } from './jira.js';
+import { parseStrictCsv, validQty } from './engine/mes-schema.js';
 import { FIELD_NAMES } from './engine/caseinput.js';
-import { analyzeCase, caseDataset, CASE_TYPE } from './analyze.js';
-import { linkSameBatchCases } from './followup.js';
+import { analyzeCase, caseDataset, CASE_TYPE, vendorFingerprint, caseInputFingerprint } from './analyze.js';
+import { linkSameBatchCases, createCorrectiveAction } from './followup.js';
 import { caseStatus } from './context.js';
+import { actionStage } from './engine/workflow-phase.js';
+import { validateOwners } from './engine/space-members.js';
+import { validate as validateClosure } from './validator.js';
+const caseSpace = issueKey => issueKey.split('-').slice(0,-1).join('-');
 
 // 번들러마다 default 처리가 달라서 둘 다 받아요
 const Resolver = ResolverPkg.default ?? ResolverPkg;
@@ -15,35 +20,29 @@ const resolver = new Resolver();
 // issueKey를 주면 그 사건 이슈에 첨부한 MES 파일을 공용 데이터 위에 덮어써요
 async function dataset(issueKey) {
   const raw = await getRaw();
-  if (!raw) throw new Error('No data yet. Open the TraceGap page and upload files (or load sample data).');
+  if (!raw?.vendorRecords?.length) throw new Error('Upload vendor records first in TraceGap > Import & Validate.');
   const caseMes = issueKey ? (await getCase(issueKey))?.caseMes : null;
-  return { raw, ds: caseMes ? caseDataset(raw, caseMes) : buildDataset(raw) };
+  if (!caseMes?.lots || !caseMes?.outsourcing || !caseMes?.shipments) throw new Error('Analyze the three MES attachments on this case first.');
+  return { raw, ds: caseDataset(raw, caseMes) };
 }
 
 // ── 데이터 올리기 (전역 페이지) ──
-resolver.define('loadSampleData', async () => {
-  const raw = await loadSample();
-  return { ok: true, counts: Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, Array.isArray(v) ? v.length : 1])) };
-});
-
-const FILE_KINDS = { mes_lots: 'lots', mes_outsourcing: 'outsourcing', mes_shipments: 'shipments', vendor_records: 'vendorRecords' };
-
 resolver.define('uploadCsv', async ({ payload, context }) => {
   // kind = mes_lots | mes_outsourcing | mes_shipments | vendor_records
   // 업체 기록은 저장된 목록에 덧붙여요 (replace: true면 전체를 이 파일로 바꿔요)
   const { kind, text, dryRun, fileName, replace } = payload;
-  const key = FILE_KINDS[kind];
-  if (!key) throw new Error(`Unknown file kind ${kind}`);
-  const rows = parseCsv(text);
+  if (kind !== 'vendor_records') throw new Error('MES CSV files must be attached to the case issue.');
+  let rows;
+  try {
+    rows = parseStrictCsv(text).rows;
+    if (!rows.length) throw new Error('No data rows; stored records were not changed.');
+    for (const [i, r] of rows.entries()) for (const key of ['qty_in', 'qty_out', 'qty_scrap']) {
+      if ((key !== 'qty_scrap' || r[key]) && !validQty(r[key])) throw new Error(`Row ${i+2}: ${key} must be a non-negative whole quantity`);
+    }
+  } catch (e) { return { ok: false, saved: false, issues: [{ level: 'error', message: e.message }] }; }
   const stored = await getRaw();
-  const raw = stored ?? { ...defaultRaw(), vendorRecords: [] }; // 처음이면 설정만 가져오고 기록은 빈 목록
-  if (kind !== 'vendor_records') {
-    if (!dryRun) await saveRaw({ ...raw, [key]: rows });
-    return { ok: true, issues: [], rows: rows.length, saved: !dryRun };
-  }
-  const merged = replace
-    ? { rows, origin: rows.map((_, i) => i + 2), counts: { added: rows.length, updated: 0, unchanged: 0 } }
-    : mergeVendorRecords(raw.vendorRecords ?? [], rows);
+  const raw = { ...(stored ?? defaultRaw()), lots: [], outsourcing: [], shipments: [] }; // 처음이면 설정만 가져오고 기록은 빈 목록
+  const merged = mergeVendorRecords(replace ? [] : raw.vendorRecords ?? [], rows);
   const next = { ...raw, vendorRecords: merged.rows };
   const all = validateVendorUpload(merged.rows, buildDataset(next));
   // 이번에 올린 줄의 문제만 보여 줘요 (줄 번호 = 올린 파일의 줄). 예전에 저장된 줄은 이미 받아들인 것이라 막지 않아요.
@@ -67,8 +66,9 @@ resolver.define('uploadCsv', async ({ payload, context }) => {
 resolver.define('getDataSummary', async () => {
   const raw = await getRaw();
   if (!raw) return { loaded: false };
-  const ds = buildDataset(raw);
-  return { loaded: true, lots: ds.lots.length, records: ds.records.length, shipments: ds.shipments.length, validation: validateVendorUpload(raw.vendorRecords, ds) };
+  const ds = buildDataset({ ...raw, lots: [], outsourcing: [], shipments: [] });
+  const lastUpload = (await getHistory()).filter((h) => h.kind === 'vendor_records').at(-1);
+  return { loaded: ds.records.length > 0, vendors: new Set(ds.records.map((r) => r.vendor)).size, records: ds.records.length, lastUpload: lastUpload?.at ?? null, validation: validateVendorUpload(raw.vendorRecords, ds) };
 });
 
 // 저장된 업체 기록 목록 (전역 페이지 표 + CSV 내려받기)
@@ -77,7 +77,7 @@ resolver.define('listVendorRecords', async () => {
   const rows = raw?.vendorRecords ?? [];
   if (!rows.length) return { rows: [], columns: [], general: [], lastUpload: null };
   const columns = Object.keys(rows[0]);
-  const { issues } = validateVendorUpload(rows, buildDataset(raw));
+  const { issues } = validateVendorUpload(rows, buildDataset({ ...raw, lots: [], outsourcing: [], shipments: [] }));
   const byRow = {};
   for (const i of issues) if (i.row) (byRow[i.row] ??= []).push(`${i.level}: ${i.message}`);
   const history = await getHistory();
@@ -118,15 +118,26 @@ async function refreshFromJira(issueKey, state) {
 
 resolver.define('getCase', async ({ context }) => {
   const issueKey = context.extension.issue.key;
-  const [state, roles, status] = await Promise.all([getCase(issueKey).then((s) => refreshFromJira(issueKey, s)), getRoles(), issueStatus(issueKey)]);
+  const [state, roles, status] = await Promise.all([getCase(issueKey).then((s) => refreshFromJira(issueKey, s)), getRoles(caseSpace(issueKey)), issueStatus(issueKey)]);
   return { issueKey, state, roles, roleLabels: ROLES, status };
 });
 
 // 패널 "Close case": Jira 완료로 옮기기 (검사기가 막으면 이유를 보여 줘요)
 resolver.define('closeCase', async ({ context }) => {
   const issueKey = context.extension.issue.key;
+  const check=await validateClosure({issue:{key:issueKey}});
+  if(!check.result)return {ok:false,message:check.errorMessage,status:await issueStatus(issueKey),state:await getCase(issueKey)};
   const r = await closeIssueAsUser(issueKey);
-  return { ...r, status: await issueStatus(issueKey), state: await getCase(issueKey) };
+  let followupWarning = null;
+  if (r.ok) {
+    // The Jira transition has succeeded. Do not rely on an app-generated
+    // update event (which can be filtered) to create the follow-up.
+    try { await createCorrectiveAction(issueKey, { transitionConfirmed: true }); }
+    catch {
+      followupWarning = 'Case closed, but CAPA creation could not be verified. Check linked work items before retrying.';
+    }
+  }
+  return { ...r, status: await issueStatus(issueKey), state: await getCase(issueKey), ...(followupWarning ? { followupWarning } : {}) };
 });
 
 // 이슈 오른쪽 한 줄 요약용
@@ -145,34 +156,37 @@ resolver.define('getSummary', async ({ context }) => {
 });
 
 // 패널 버튼: 이슈 필드와 첨부한 MES 파일로 다시 분석
-resolver.define('analyzeFromIssue', async ({ context }) => {
+resolver.define('analyzeFromIssue', async ({ context, payload }) => {
   const issueKey = context.extension.issue.key;
-  const r = await analyzeCase(issueKey, { source: 'button' });
-  return { ...r, state: await getCase(issueKey) };
+  const r = await analyzeCase(issueKey, { source: 'button', mesMappings: payload?.mesMappings });
+  return { ...r, state: await getCase(issueKey), status: await issueStatus(issueKey).catch(() => null) };
 });
 
 resolver.define('refreshTasks', async ({ context }) => {
   const issueKey = context.extension.issue.key;
-  return refreshFromJira(issueKey, await getCase(issueKey));
-});
-
-resolver.define('findCandidates', async ({ payload, context }) => {
-  const issueKey = context.extension.issue.key;
-  const { ds } = await dataset(issueKey);
-  const result = findCauseCandidates(ds, payload); // { symptom, defectiveBoxes, goodBoxes }
-  const prev = (await getCase(issueKey)) ?? {};
-  await saveCase(issueKey, { ...prev, input: payload, candidates: result.candidates });
-  return result;
+  const state = await refreshFromJira(issueKey, await getCase(issueKey));
+  const workflow = state?.tasks?.length && state.tasks.every(t=>t.jiraKey) ? await moveCaseToPhase(issueKey, 'active') : null;
+  return { ...state, jiraStatus: await issueStatus(issueKey).catch(()=>null), workflow };
 });
 
 resolver.define('confirmCause', async ({ payload, context }) => {
   const issueKey = context.extension.issue.key;
-  const { ds } = await dataset(issueKey);
+  const prev = (await getCase(issueKey)) ?? {};
+  const currentStatus = await issueStatus(issueKey);
+  if (!currentStatus || currentStatus.category === 'done') throw new Error('Cannot confirm a closed or unreadable case.');
+  if (prev.inputChanged || !prev.mesCheck?.ok || !prev.analyzedAt || !prev.candidates?.some((c) => c.process === payload.process && c.batch === payload.batch)) throw new Error('Run a valid analysis before confirming a candidate.');
+  payload = { process: payload.process, batch: payload.batch, ...prev.input };
+  const { raw, ds } = await dataset(issueKey);
+  const currentIssue = await readIssue(issueKey);
+  if (caseInputFingerprint(currentIssue) !== (prev.analyzedFingerprint ?? prev.fingerprint)) throw new Error('Issue fields or attachments changed. Analyze again.');
+  if (prev.vendorFingerprint && prev.vendorFingerprint !== vendorFingerprint(raw)) throw new Error('Vendor records changed. Analyze again.');
   const trace = forwardTrace(ds, payload); // { process, batch }
+  if (!trace.lines?.length || !trace.suspectQty) throw new Error('No affected quantity found; verify the evidence before confirming.');
   const firstLot = ds.shipments.find((s) => s.box === (payload.defectiveBoxes?.[0] ?? ''))?.lot;
   const lotMethod = compareLotMethod(ds, trace, firstLot ? [firstLot] : Object.keys(trace.riskByLot).slice(0, 1));
-  const prev = (await getCase(issueKey)) ?? {};
+  if(prev.tasksCreationUncertain || prev.tasksCreating) throw new Error('Action creation must be reconciled before changing the confirmed cause.');
   const created = prev.tasks?.some((t) => t.jiraKey);
+  if (created) throw new Error('Action tasks already exist; the confirmed scope is locked.');
   if (created && prev.cause?.batch !== payload.batch) {
     throw new Error(`Action sub-tasks were already created for ${prev.cause.batch}. Delete those sub-tasks before changing the root cause.`);
   }
@@ -191,44 +205,61 @@ resolver.define('confirmCause', async ({ payload, context }) => {
   }
   // ⑧ 같은 배치를 원인으로 본 다른 진행 중 사건과 연결
   try {
-    state.linkedCases = await linkSameBatchCases(issueKey, cause.batch);
+    state.linkedCases = await linkSameBatchCases(issueKey, cause);
     if (state.linkedCases.length) await saveCase(issueKey, state);
   } catch (e) {
     console.warn('linkSameBatchCases failed', e);
   }
   await syncFields(issueKey, state);
-  await moveToStatus(issueKey, [/조치/, /in action|containment/i, /진행/, /in progress/i]); // 이슈 단계: 조치 중
-  return state;
+  const workflow = await moveCaseToPhase(issueKey, 'prepare');
+  return { ...state, jiraStatus: await issueStatus(issueKey).catch(() => null), workflow };
 });
 
 resolver.define('createTasks', async ({ context }) => {
   const issueKey = context.extension.issue.key;
   const state = await getCase(issueKey);
-  if (!state?.tasks) throw new Error('Confirm a cause first.');
+  if (!state?.tasks?.length || state.inputChanged) throw new Error('Confirm a valid, current cause first.');
+  const currentStatus = await issueStatus(issueKey);
+  if (!currentStatus || currentStatus.category === 'done') throw new Error('Cannot create actions for a closed or unreadable case.');
   // 이미 만들었거나 만드는 중이면 다시 만들지 않아요 (버튼 두 번 클릭, 동시 실행 방지)
-  if (state.tasks.some((t) => t.jiraKey)) return state;
-  if (state.tasksCreating && Date.now() - state.tasksCreating < 60000) throw new Error('Sub-tasks are being created. Wait a moment and refresh.');
-  await saveCase(issueKey, { ...state, tasksCreating: Date.now() });
+  if (state.tasks.every((t) => t.jiraKey)) {
+    const workflow = await moveCaseToPhase(issueKey, 'active');
+    return { ...state, jiraStatus: await issueStatus(issueKey).catch(()=>null), workflow };
+  }
+  if (state.tasksCreationUncertain || state.tasksCreating) throw new Error('A previous creation request has not been reconciled. Check the Jira sub-tasks before retrying; contact the app administrator to avoid duplicates.');
+  const started=Date.now();
+  await saveCase(issueKey, { ...state, tasksCreating: started });
   // 역할별 담당자 (정하지 않은 역할은 버튼을 누른 사람)
-  const roles = await getRoles();
+  const roles = await getRoles(caseSpace(issueKey));
   const prepared = state.tasks.map((t) => {
+    if(t.jiraKey)return t;
     const owner = roles[t.role]?.accountId ? roles[t.role] : { accountId: context.accountId, displayName: null };
     const due = dueDate(t.dueDays ?? 2);
     const cause = state.candidates?.find((c) => c.batch === state.cause?.batch) ?? state.cause;
     const email = t.locationType === 'vendor' ? vendorEmail({ task: t, issueKey, cause, due }) : null;
     return { ...t, due, assignee: owner.accountId, assigneeName: owner.displayName, vendorEmail: email, extraText: email };
   });
-  let created;
+  // Persist each acknowledged issue key. A definitive HTTP rejection can safely
+  // resume the missing tasks; an ambiguous response must not be retried blindly.
+  const pending=prepared.map((t,i)=>({t,i})).filter(({t})=>!t.jiraKey);
+  let tasks=prepared.map(({extraText,...t})=>t);
   try {
-    created = await createActionTasks(issueKey, prepared);
-  } catch (e) {
-    await saveCase(issueKey, { ...state, tasksCreating: null });
-    throw e;
+    await createActionTasks(issueKey,pending.map(x=>x.t),async(i,key)=>{
+      const idx=pending[i].i;
+      tasks=tasks.map((t,j)=>j===idx?{...t,jiraKey:key}:t);
+      await saveCase(issueKey,{...state,tasks,closure:checkClosure(tasks),tasksCreating:started});
+    });
+  } catch(e) {
+    const uncertain=!e.definitive;
+    await saveCase(issueKey,{...state,tasks,closure:checkClosure(tasks),tasksCreating:null,tasksCreationUncertain:uncertain});
+    if(uncertain)throw new Error('Creation response could not be verified. Check Jira before retrying to avoid duplicate sub-tasks. '+e.message);
+    throw new Error(e.message+' Existing successfully created actions were saved; reopen or refresh before retrying missing actions.');
   }
-  const tasks = prepared.map(({ extraText, ...t }, i) => ({ ...t, jiraKey: created[i] }));
-  const next = { ...state, tasks, closure: checkClosure(tasks), tasksCreating: null };
-  await saveCase(issueKey, next);
-  return next;
+  if(!tasks.every(t=>t.jiraKey))throw Error('Action creation incomplete. Check Jira before continuing.');
+  const next={...state,tasks,closure:checkClosure(tasks),tasksCreating:null,tasksCreationUncertain:false};
+  await saveCase(issueKey,next);
+  const workflow = await moveCaseToPhase(issueKey, 'active');
+  return { ...next, jiraStatus: await issueStatus(issueKey).catch(()=>null), workflow };
 });
 
 // 패널에서는 확인 수량만 고쳐요. 완료 여부와 증빙은 Jira 하위 작업에서 읽어요.
@@ -236,7 +267,9 @@ resolver.define('updateTask', async ({ payload, context }) => {
   const issueKey = context.extension.issue.key;
   const state = await getCase(issueKey);
   const { confirmedQty } = payload.changes ?? {};
-  const tasks = state.tasks.map((t) => (t.location === payload.location && confirmedQty !== undefined ? { ...t, confirmedQty: Number(confirmedQty) || 0 } : t));
+  const task = state?.tasks?.find((t) => t.location === payload.location);
+  if (!task || confirmedQty === undefined || !Number.isSafeInteger(Number(confirmedQty)) || Number(confirmedQty) < 0 || Number(confirmedQty) > task.qty) throw new Error('Verified quantity must be a whole number between zero and the task quantity.');
+  const tasks = state.tasks.map((t) => t.location === payload.location ? { ...t, confirmedQty: Number(confirmedQty) } : t);
   const closure = checkClosure(tasks);
   await saveCase(issueKey, { ...state, tasks, closure });
   await syncFields(issueKey, { ...state, closure });
@@ -247,7 +280,7 @@ resolver.define('updateTask', async ({ payload, context }) => {
 export const CASES_JQL = 'labels = tracegap AND labels not in (tracegap-capa) ORDER BY updated DESC';
 // 원인 확정 전 사건도 보이도록 업무 유형으로도 찾아요 (그 유형이 없으면 라벨로만)
 const CASES_JQL_ALL = '(labels = tracegap OR issuetype = "Outsourced defect case") AND (labels is EMPTY OR labels not in (tracegap-capa)) ORDER BY updated DESC';
-const stageOf = (st, cat) => (cat === 'done' ? 'closed' : !st?.cause ? 'awaiting' : st.closure?.ok ? 'ready' : 'progress');
+const stageOf = actionStage;
 resolver.define('listCases', async () => {
   let jql = CASES_JQL_ALL;
   let issues;
@@ -278,12 +311,14 @@ const OUTPUT_FIELDS = [
 ];
 resolver.define('setupCheck', async () => {
   const [fieldNames, typeNames, raw, roles] = await Promise.all([listFieldNames(), listIssueTypeNames(), getRaw(), getRoles()]);
-  const hasField = (re) => fieldNames.some((n) => re.test(n));
+  const countField = (re) => fieldNames.filter((n) => re.test(n)).length;
+  const hasField = (re) => countField(re) === 1;
   const items = [
-    { group: 'Data', name: 'Vendor records uploaded', ok: !!raw?.vendorRecords?.length, fix: 'Upload vendor records below, or press "Load demo data".' },
+    { group: 'Data', name: 'Vendor records uploaded', ok: !!raw?.vendorRecords?.length, fix: 'Upload vendor records in Import & Validate.' },
     { group: 'Issue type', name: 'Work type "Outsourced defect case"', ok: typeNames.some((n) => CASE_TYPE.test(n)), fix: 'Space settings > Work types > Add work type > Create work type.' },
     ...INPUT_FIELDS.map(([k, label, type]) => ({ group: 'Case input fields', name: `${label} (${type})`, ok: hasField(FIELD_NAMES[k]), fix: 'Add to the Outsourced defect case work type (description fields).' })),
-    ...OUTPUT_FIELDS.map(([k, label, type]) => ({ group: 'Result fields', name: `${label} (${type})`, ok: hasField(RESULT_FIELDS[k]), fix: 'Add to the Outsourced defect case work type (context fields).' })),
+    ...OUTPUT_FIELDS.map(([k, label, type]) => ({ group: 'Result fields', name: `${label} (${type})`, ok: hasField(RESULT_FIELDS[k]), fix: countField(RESULT_FIELDS[k]) > 1 ? 'Duplicate field names found on this site. Verify which field ID belongs to the current quality space; do not delete fields blindly.' : 'Add to the Outsourced defect case work type (context fields).' })),
+    { group: 'Issue type', name: 'Vendor corrective action', ok: typeNames.some((n) => /^vendor corrective action$/i.test(n)), fix: 'Create Vendor corrective action as a standard work type.' },
     { group: 'Owners', name: 'Task owners by role', ok: ['sales', 'quality', 'purchasing'].every((r) => roles[r]?.accountId), fix: 'Pick owners in "Task owners by role" below (optional: empty = the person who creates the tasks).', optional: true },
     { group: 'Workflow', name: 'Closure validator on the "Done" transition', ok: null, fix: 'Edit workflow > Add rule > "TraceGap closure check" > transition to Done. Check manually: Jira does not let apps read team-managed workflow rules.' },
   ];
@@ -291,14 +326,23 @@ resolver.define('setupCheck', async () => {
 });
 
 // ── 역할별 담당자 (전역 페이지) ──
-resolver.define('getRoleSettings', async () => {
-  const [roles, users] = await Promise.all([getRoles(), listUsers().catch(() => [])]);
-  return { roles, users, roleLabels: ROLES };
+resolver.define('getRoleSettings', async ({ payload }) => {
+  const config = await getRoleConfig();
+  if (!payload?.spaceKey) {
+    const spaces = await listOwnerSpaces();
+    return { spaces, spaceKey:spaces.some(s=>s.key===config.spaceKey) ? config.spaceKey : spaces.length===1 ? spaces[0].key : null, roleLabels:ROLES, roles:{}, users:[] };
+  }
+  const data = await listSpaceMembers(payload.spaceKey);
+  const roles = await getRoles(data.space.key);
+  return { ...data, roles, roleLabels:ROLES, configuredSpaceKey:config.spaceKey };
 });
 
 resolver.define('saveRoleSettings', async ({ payload }) => {
-  await saveRoles(payload.roles ?? {});
-  return { ok: true };
+  const data = await listSpaceMembers(payload?.spaceKey);
+  // Membership is re-checked using Jira; do not trust client-supplied names or cached users.
+  const roles = validateOwners(payload?.roles, data.users, Object.keys(ROLES));
+  await saveRoles(roles, data.space.key);
+  return { ok:true };
 });
 
 export const handler = resolver.getDefinitions();

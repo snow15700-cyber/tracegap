@@ -47,9 +47,9 @@ tasks.forEach((x) => console.log(`  - ${x.action} @ ${x.location}: ${x.qty} (${x
 expect('처음엔 종결 불가', checkClosure(tasks).ok, false);
 expect('업체 작업 담당 역할·마감', [tasks.find((x) => x.locationType === 'vendor').role, tasks.find((x) => x.locationType === 'vendor').dueDays], ['purchasing', 2]);
 expect('고객 작업 마감 1일', dueDate(1, new Date('2026-12-20T00:00:00Z')), '2026-12-21');
-const mail = vendorEmail({ task: tasks.find((x) => x.locationType === 'vendor'), issueKey: 'QC-2', cause: { processLabel: 'Heat treatment', batch: 'HT-101' }, due: '2026-12-22' });
-expect('업체 메일에 이슈 번호·배치', mail.includes('[QC-2]') && mail.includes('HT-101'), true);
-tasks.forEach((x, i) => { x.jiraKey = `QC-${10 + i}`; });
+const mail = vendorEmail({ task: tasks.find((x) => x.locationType === 'vendor'), issueKey: 'DEMO-2', cause: { processLabel: 'Heat treatment', batch: 'HT-101' }, due: '2026-12-22' });
+expect('업체 메일에 이슈 번호·배치', mail.includes('[DEMO-2]') && mail.includes('HT-101'), true);
+tasks.forEach((x, i) => { x.jiraKey = `DEMO-${10 + i}`; });
 for (const x of tasks) { x.done = true; x.confirmedQty = x.locationType === 'unknown' ? 450 : x.qty; x.evidence = true; }
 const mid = checkClosure(tasks);
 expect('폐기 기록 450 확인 후 남은 수량', mid.unverified, 50);

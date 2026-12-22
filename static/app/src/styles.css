@@ -134,3 +134,85 @@ button.card-btn.c-ready { border-left-color: var(--ds-border-success, #22a06b); 
 .tasks-table td:last-child { min-width: 0; }
 .tasks-table td .lozenge { white-space: nowrap; }
 .tasks-table td.nowrap { white-space: nowrap; }
+
+/* update15: 빈 상태, 다음 할 일, 접는 관계도, 좁은 화면 */
+.msg.info { background: var(--ds-background-information, #e9f2ff); }
+.empty-state { line-height: 1.5; }
+.next-step { margin: 8px 0; }
+.graph-details { margin: 10px 0; }
+.graph-details > summary { cursor: pointer; list-style: revert; }
+.graph-details > summary h4 { display: inline; margin: 0; }
+@media (max-width: 520px) {
+  .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .compare-box { grid-template-columns: 1fr; }
+  .bar-row { grid-template-columns: 90px 1fr 52px; font-size: 12px; }
+  .tabs { flex-wrap: wrap; }
+  .row.between { flex-wrap: wrap; gap: 6px; }
+}
+@media (max-width: 340px) {
+  .summary { grid-template-columns: 1fr; }
+}
+
+/* update16: 전역 앱 화면 4개 + 업체 기록 표 */
+.app-nav { margin: 4px 0 12px; flex-wrap: wrap; }
+.cards > .card { margin-top: 0; border-left: 4px solid var(--ds-border-bold, #8590a2); border-radius: 8px; padding: 8px 12px; display: flex; flex-direction: column; gap: 2px; }
+.cards > .card b { font-size: 20px; }
+.cards > .card.c-wait { border-left-color: var(--ds-border-warning, #e56910); }
+.cards > .card.c-progress { border-left-color: var(--ds-border-information, #1d7afc); }
+.cards > .card.c-ready { border-left-color: var(--ds-border-success, #22a06b); }
+.lozenge.removed { background: var(--ds-background-danger, #ffeceb); color: var(--ds-text-danger, #ae2e24); }
+.page button.linkish { color: var(--ds-link, #0c66e4); text-decoration: underline; }
+th.num, td.num { text-align: right; }
+button.th-sort { background: none; color: inherit; font: inherit; font-weight: 700; padding: 0; border: 0; cursor: pointer; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover, tr.clickable:focus { background: var(--ds-background-neutral-subtle-hovered, #f1f2f4); outline: none; }
+.detail { border: 1px solid var(--ds-border, #dfe1e6); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 6px 0 0; }
+.kv dt { color: var(--ds-text-subtle, #44546f); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.row.filters { flex-wrap: wrap; align-items: center; }
+.row.filters input[type=search] { min-width: 220px; flex: 1; }
+.pager { flex-wrap: wrap; gap: 6px; }
+.pager .row { align-items: center; margin: 0; }
+
+/* TraceGap: compact setup and explicit column mapping */
+.setup-table { table-layout: fixed; width: 100%; }
+.setup-table td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+.setup-table td:first-child { width: 2rem; }
+.setup-table td:nth-child(2) { width: 22%; }
+.setup-table td:nth-child(3) { width: 36%; }
+.upload-row { flex-wrap: wrap; }
+.upload-row select, .upload-row input { max-width: 100%; min-width: 0; }
+.mapping-card { border: 1px solid var(--ds-border, #dfe1e6); border-radius: 6px; padding: 10px; margin: 8px 0; display: grid; gap: 6px; }
+.mapping-card label { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(0, 2fr); align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.mapping-card select { min-width: 0; max-width: 100%; }
+
+/* Owner search and candidate review: fit constrained Jira issue panels. */
+.owner-search { flex-wrap: wrap; align-items: end; }
+.owner-search label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.owner-search input { max-width: 100%; box-sizing: border-box; }
+.owner-row select { min-width: min(220px, 100%); }
+.sum { min-width: 0; overflow-wrap: anywhere; }
+.sum .stage-label { font-size: 17px; }
+.candidate-batch b { white-space: nowrap; }
+@media (max-width: 680px) {
+  .compare, .compare tbody { display: block; width: 100%; }
+  .compare thead { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
+  .compare .candidate-row { display: grid; grid-template-columns: 24px repeat(3, minmax(0, 1fr)); grid-template-areas: "rank batch batch action" "defect defect good signs"; gap: 4px; align-items: center; border: 1px solid var(--ds-border, #dfe1e6); border-radius: 6px; padding: 6px; margin: 6px 0; }
+  .compare .candidate-row td { border: 0; padding: 3px; min-width: 0; overflow-wrap: anywhere; }
+  .candidate-rank { grid-area: rank; }
+  .candidate-batch { grid-area: batch; }
+  .candidate-defect { grid-area: defect; }
+  .candidate-good { grid-area: good; }
+  .candidate-signs { grid-area: signs; }
+  .candidate-action { grid-area: action; }
+  .candidate-batch .hint { display: block; }
+  .candidate-metric::before { content: attr(data-label); display: block; font-size: 11px; font-weight: 400; color: var(--ds-text-subtlest, #6b778c); }
+  .candidate-action button, .candidate-action .lozenge { box-sizing: border-box; width: 100%; font-size: 12px; padding: 5px 3px; overflow-wrap: anywhere; text-align: center; }
+  .compare tr.why, .compare tr.why td:last-child { display: block; }
+  .compare tr.why td:first-child { display: none; }
+  .compare tr.why td:last-child { overflow-wrap: anywhere; }
+}
+@media(max-width: 310px) {
+  .compare .candidate-row { grid-template-columns: repeat(3, minmax(0,1fr)); grid-template-areas: "rank batch batch" "defect good signs" "action action action"; }
+}

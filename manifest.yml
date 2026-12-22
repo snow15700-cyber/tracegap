@@ -1,5 +1,5 @@
 # TraceGap Forge 앱 설정 파일
-# app.id: 우리 팀 앱(TraceGap)의 등록 번호예요. 바꾸지 마세요.
+# Public source export: app.id is a placeholder; use the registered ID in a private development copy.
 modules:
   # 사건 패널: Jira 이슈 화면 오른쪽에 보여요
   jira:issuePanel:
@@ -61,7 +61,7 @@ modules:
            in the TraceGap panel (or to send the email themselves).
         3. Cases with source "jira" are real issues: cite their keys. Cases with source
            "demo history" are sample data: call them sample history, never Jira issue keys.
-        4. If an action says no case is open, ask the user for the case issue key (e.g. QC-12)
+        4. If an action says no case is open, ask the user for the case issue key (e.g. DEMO-12)
            and call the action again with issueKey.
         5. Keep answers short: one line conclusion, 2-3 lines of reasons, then the next step.
         6. Recurrence: search-past-cases counts cases with the same vendor, process AND symptom;
@@ -92,7 +92,7 @@ modules:
           title: Case issue key
           type: string
           required: false
-          description: Jira issue key of the case, e.g. QC-12. Leave empty to use the issue the user is viewing.
+          description: Jira issue key of the case, e.g. DEMO-12. Leave empty to use the issue the user is viewing.
     # 기능 2: 과거 사건 (읽기)
     - key: search-past-cases
       name: Search past cases
@@ -119,7 +119,7 @@ modules:
           title: Case issue key
           type: string
           required: false
-          description: Case to compare with, e.g. QC-12. Leave empty to use the open issue.
+          description: Case to compare with, e.g. DEMO-12. Leave empty to use the open issue.
     # 기능 3-1: 업체 시정 요청서 초안 (읽기)
     - key: draft-vendor-request
       name: Draft vendor corrective action request
@@ -183,7 +183,7 @@ resources:
 app:
   runtime:
     name: nodejs24.x
-  id: ari:cloud:ecosystem::app/63154c11-05e8-42e1-82ec-a69e3980851e
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
 
 permissions:
   scopes:

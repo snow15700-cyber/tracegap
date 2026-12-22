@@ -1,5 +1,6 @@
 // 사건 이슈의 필드 값과 첨부한 MES 파일을 계산에 쓸 모양으로 바꿔요 (Jira와 상관없는 순수 계산).
-import { parseCsv } from './csv.js';
+import { MES_SPECS, mapHeaders, parseStrictCsv, validQty, schemaFields } from './mes-schema.js';
+export { MES_SPECS };
 
 // 이슈 필드 이름 → 우리 입력값. 영어·한국어 이름 모두 찾아요.
 export const FIELD_NAMES = {
@@ -64,56 +65,58 @@ export function readCaseFields(fields, names) {
 }
 
 // ── MES 파일 ──
-export const MES_SPECS = {
-  lots: { label: 'MES lots', required: ['lot', 'part_no', 'qty_produced'], numeric: ['qty_produced'], name: /lot/i },
-  outsourcing: { label: 'MES outsourcing', required: ['lot', 'process', 'vendor', 'qty_out', 'qty_in'], numeric: ['qty_out', 'qty_in'], name: /outsourc|외주/i },
-  shipments: { label: 'MES shipments', required: ['box', 'lot', 'customer', 'qty'], numeric: ['qty'], name: /ship|출하/i },
-};
-
-function headerOf(text) {
-  const first = String(text).replace(/^\uFEFF/, '').split(/\r?\n/)[0] ?? '';
-  return first.split(',').map((h) => h.trim().replace(/^"|"$/g, ''));
+// Identify the document by unambiguous required headers; a filename is only a hint.
+function detectKind(headers, fileName) {
+  const kinds = Object.keys(MES_SPECS);
+  const hits = kinds.filter((k) => !mapHeaders(k, headers).problems.length);
+  if (hits.length === 1) return hits[0];
+  if (hits.length > 1) return null;
+  const hints = kinds.filter((k) => MES_SPECS[k].name.test(fileName));
+  return hints.length === 1 ? hints[0] : null;
 }
-
-// 어떤 MES 파일인지: 제목 줄로 먼저, 안 되면 파일 이름으로
 export function detectMesKind(fileName, text) {
-  const header = headerOf(text);
-  const byHeader = Object.entries(MES_SPECS).find(([, s]) => s.required.every((c) => header.includes(c)));
-  if (byHeader) return byHeader[0];
-  if (MES_SPECS.outsourcing.name.test(fileName)) return 'outsourcing';
-  if (MES_SPECS.shipments.name.test(fileName)) return 'shipments';
-  if (MES_SPECS.lots.name.test(fileName)) return 'lots';
-  return null;
+  try { return detectKind(parseStrictCsv(text).headers, fileName); } catch { return null; }
 }
 
-// 첨부 파일들 [{fileName, text}] → { mes: {lots, outsourcing, shipments}, files, issues }
-export function readMesFiles(files) {
-  const mes = {};
-  const used = [];
-  const issues = [];
+// Mappings are explicit, per attachment filename, and validated again on the server.
+export function readMesFiles(files, mappings = {}) {
+  const mes = {}, used = [], issues = [], documents = [];
+  const fail = (file, message, row = null) => issues.push({ file, row, level: 'error', message });
+  const names = new Set();
   for (const f of files) {
     if (!/\.csv$/i.test(f.fileName)) continue;
-    const kind = detectMesKind(f.fileName, f.text);
-    if (!kind) continue; // MES 파일이 아닌 첨부 (사진 등)는 그냥 넘어가요
-    const spec = MES_SPECS[kind];
-    const header = headerOf(f.text);
-    const missingCols = spec.required.filter((c) => !header.includes(c));
-    if (missingCols.length) {
-      issues.push({ file: f.fileName, row: 1, level: 'error', message: `missing column(s): ${missingCols.join(', ')}` });
+    if (names.has(f.fileName)) { fail(f.fileName, 'Duplicate attachment name; remove the superseded file'); continue; }
+    names.add(f.fileName);
+    const override = Object.hasOwn(mappings ?? {}, f.fileName) ? mappings[f.fileName] : null;
+    if (override?.kind === 'ignore') continue;
+    let parsed;
+    try { parsed = parseStrictCsv(f.text); } catch (e) { documents.push({ fileName: f.fileName, headers: [], kind: null, byField: {}, fields: [] }); fail(f.fileName, e.message); continue; }
+    const { headers, rows } = parsed;
+    const kind = override?.kind || detectKind(headers, f.fileName);
+    if (!Object.hasOwn(MES_SPECS, kind ?? '')) {
+      documents.push({ fileName: f.fileName, headers, kind: null, byField: {}, fields: [] });
+      fail(f.fileName, 'File type not identified. Choose its MES type or mark it as unrelated evidence.');
       continue;
     }
-    const rows = parseCsv(f.text);
-    if (!rows.length) issues.push({ file: f.fileName, row: null, level: 'error', message: 'no data rows' });
-    rows.forEach((r, i) => {
-      const row = i + 2; // 엑셀 줄 번호 (1줄 = 제목)
-      const empty = spec.required.filter((c) => !r[c]);
-      if (empty.length) issues.push({ file: f.fileName, row, level: 'error', message: `${empty.join(', ')} is empty` });
-      for (const c of spec.numeric) {
-        if (r[c] && !Number.isFinite(Number(String(r[c]).replace(/,/g, '')))) issues.push({ file: f.fileName, row, level: 'error', message: `${c} "${r[c]}" is not a number` });
+    const spec = MES_SPECS[kind];
+    const { byField, problems } = mapHeaders(kind, headers, override?.columns);
+    documents.push({ fileName: f.fileName, headers, kind, byField, fields: schemaFields(kind) });
+    if (problems.length) { for (const message of problems) fail(f.fileName, message, 1); continue; }
+    if (Object.hasOwn(mes, kind)) { fail(f.fileName, 'More than one file of this MES type; remove the superseded file'); continue; }
+    if (!rows.length) fail(f.fileName, 'no data rows');
+    const mapped = rows.map((r) => Object.fromEntries(Object.entries(byField).map(([key, h]) => [key, r[h]])));
+    mapped.forEach((r, i) => {
+      if (kind === 'outsourcing' && r.process) {
+        const aliases = { heattreatment: 'heat_treat', heattreat: 'heat_treat', '열처리': 'heat_treat', plating: 'plating', '도금': 'plating', sorting: 'sorting', '선별': 'sorting' };
+        const key = r.process.toLowerCase().replace(/[\s_-]+/g, '');
+        if (Object.hasOwn(aliases, key)) r.process = aliases[key];
       }
+      const empty = spec.required.filter((c) => !r[c]);
+      if (empty.length) fail(f.fileName, `${empty.join(', ')} is empty`, i + 2);
+      for (const c of spec.numeric) if (r[c] && !validQty(r[c])) fail(f.fileName, `${c} "${r[c]}" is not a non-negative whole quantity`, i + 2);
     });
-    mes[kind] = rows;
-    used.push({ fileName: f.fileName, kind, rows: rows.length });
+    mes[kind] = mapped;
+    used.push({ fileName: f.fileName, kind, rows: mapped.length, mapping: byField });
   }
-  return { mes, files: used, issues, ok: !issues.some((x) => x.level === 'error') };
+  return { mes, files: used, issues, documents, ok: !issues.some((x) => x.level === 'error') };
 }

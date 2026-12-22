@@ -1,57 +1,52 @@
-# TraceGap (Codegeist 2026)
+# TraceGap
 
-외주 공정 불량의 **원인 배치 후보**를 찾고, 그 배치를 거친 볼트가 **어디에 몇 개 있는지** 추적하고,
-다 확인될 때까지 **사건 종결을 막는** Jira 앱이에요. 기획서: `../team_plan.md` (v4)
+**Traceable LOT numbers do not always mean every affected product can be identified.**
 
-## 폴더 안내 (어디에 뭐가 있나)
+TraceGap is a Jira-integrated Atlassian Forge prototype for handling defects in outsourced fastener manufacturing. It connects vendor records and case-specific MES CSV exports, ranks root-cause candidates, traces the impact scope, and converts findings into accountable actions and follow-up work.
 
-| 폴더·파일 | 내용 | 누가 주로 봐요 |
-|---|---|---|
-| `data/sample/` | 데모용 가상 데이터 (기획서 4장 숫자 기준) | 팀원 B |
-| `data/templates/` | 업체에 나눠 줄 빈 양식 (제목 줄만) | 팀원 B |
-| `src/engine/` | **계산 엔진** (원인 후보, 영향 범위, 4가지 분류, 종결 검사). Jira 없이도 돌아가요 | 팀원 A |
-| `src/resolvers.js` | 화면에서 부르는 백엔드 함수 | 팀원 A |
-| `src/validator.js` | 종결 차단 (Jira 워크플로 검증기) | 팀원 A |
-| `src/rovo.js` | Rovo 과거 사례 검색 | 팀원 A |
-| `static/app/` | 화면 (React). 이슈 패널과 전역 페이지를 같이 만들어요 | 팀원 A |
-| `manifest.yml` | Forge 앱 설정 (어느 화면에 무엇을 붙일지) | 팀원 A |
-| `scripts/check-demo.js` | 샘플 데이터로 계산해서 기획서 숫자가 맞는지 확인 | 둘 다 |
-| `docs/SETUP.md` | **처음 설치하는 방법 (꼭 먼저 읽기)** | 둘 다 |
-| `docs/JUDGE_SETUP.md` | 심사위원용 설치·시연 안내 (영어) | 둘 다 |
-| `CHANGELOG.md` | 바뀐 내용 기록 | 둘 다 |
-| `src/analyze.js`, `src/trigger.js` | 사건 이슈 자동 분석 (필드·첨부 MES 읽기 → 댓글) | 팀원 A |
-| `src/followup.js` | 종결 후 시정조치 이슈, 같은 배치 사건 연결 | 팀원 A |
-| `src/context.js` | 이슈 오른쪽 한 줄 요약 상태 | 팀원 A |
+## Current implementation
 
-## 자주 쓰는 명령
+- Vendor CSV preview, validation, import, record lookup, and quantity/link warnings.
+- Three case-specific MES CSV attachments (manufacturing lots, outsourcing, shipments), supported header recognition, and user-reviewed mapping.
+- Deterministic root-cause ranking with evidence and human confirmation.
+- Impact quantities, locations, batch connections, and explicit traceability uncertainty.
+- Jira action subtasks, due dates, directly registered space-member selection for default role owners, and closure validation against completed actions, vendor evidence, and verified quantities.
+- Linked Vendor corrective action (CAPA) after successful closure, with an effectiveness verification subtask and safeguards against duplicate creation.
+- Links between related cases sharing the same confirmed vendor, process and batch.
+- Rovo Case Finder: current case status, search of closed Jira cases, corrective-action request drafting, and recording approved requests as Jira comments.
 
-```bash
-npm run setup     # 처음 한 번: 필요한 프로그램 설치 + 화면 빌드
-npm run check     # 계산이 기획서 숫자와 맞는지 확인 (Jira 없이 됨)
-npm run sample    # data/sample 을 고쳤으면 실행 (앱에 들어갈 데모 데이터 갱신)
-npm run build:ui  # 화면 코드를 고쳤으면 실행
-forge deploy      # Jira 사이트에 올리기
-```
+## Evaluate the original synthetic reference dataset
 
-## 지금 되어 있는 것 (12/19)
+| Metric | Single-LOT approach | TraceGap |
+| --- | ---: | ---: |
+| Cause-batch product identification coverage | 60% | 100% |
+| Cause-batch products identified | 6,000 | 10,000 |
+| Cause-batch products missed | 4,000 | 0 |
 
-- ✅ 계산 엔진: `npm run check` 결과가 기획서 4장과 모두 일치
-  - 원인 1순위 HT-101 / 위험 10,000 / 의심 14,000 / 정밀도 손실 4,000 / 추적률 96.4% / 행방 모름 500
-  - 기존 방식(LOT P-001 전체 확인) 실제 추적률 60%, 놓친 위험 4,000, 불필요 검사 4,000
-  - 종결 검사: 500 → 450 확인 → 50 남음(차단) → 0 (종결 가능)
-- ✅ Forge 앱 뼈대: 이슈 패널, 전역 페이지(업로드), 종결 검증기, Rovo 에이전트 + 액션
-- ✅ manifest.yml 형식 검사 통과 (Forge 공식 검사기)
-- ⬜ 실제 Jira 사이트 설치 테스트 (로그인이 필요해서 아직 못 했어요 → `docs/SETUP.md`)
+The reference engine test identifies 14,000 potentially affected parts requiring verification, including 4,000 additional parts due to batch merging. 13,500 parts have accounted-for locations and 500 have unresolved locations (96.4% initial location traceability). These are two different metrics: cause-batch coverage is not the same as physical location traceability.
 
-## 남은 일 (기획서 10장 일정 기준)
+All results are from synthetic data, not measured industrial outcomes.
 
-- 12/20: 실제 사이트에 설치해서 버튼이 도는지 확인, 숫자 화면에 잘 나오는지
-- 12/21: 사건 패널 다듬기, 하위 작업 자동 생성 확인, 업로드 화면, 현황판(사건별 추적률)
-- 12/22: 워크플로에 종결 검증기 붙이기, Rovo 확인, 새 사이트 설치 테스트
+## Quick links
 
-## 데이터 규칙 요약
+- [Judge installation and testing guide](docs/JUDGE_SETUP.md)
+- [Developer setup and local tests](docs/SETUP.md)
+- [Implementation and release scope](docs/IMPLEMENTED_SCOPE.md)
+- [Release notes](CHANGELOG.md)
 
-- 업체 기록 한 줄 = 업체가 받은 하위배치 하나를 처리한 결과
-- `in_sub_batch`: 앞 공정의 바스켓 번호(없으면 배치 번호). 여러 개를 합쳤으면 `BK-02+BK-04`
-- `sent_to`: 다음 업체 이름, 우리 공장으로 돌아오면 `OUR_PLANT`, 업체가 아직 갖고 있으면 `VENDOR_HOLD`
-- 공정 이름·순서·검사 기준: `data/sample/process_config.json` / 현상 → 의심 공정: `symptom_map.json`
+## Repository map
+
+| Path | Contents |
+| --- | --- |
+| src/engine/ | Pure JavaScript manufacturing analysis and validation |
+| src/ | Forge handlers, Jira integration, storage, CAPA and Rovo actions |
+| static/app/ | React/Vite Custom UI source and blank CSV templates |
+| data/sample/ | Original synthetic reference data |
+| data/templates/ | Blank vendor and MES templates |
+| data/test/ | Synthetic malformed data for validation testing |
+| scripts/ | Local test and sample-generation scripts |
+| manifest.yml | Forge module configuration with a public placeholder App ID |
+
+The public source archive intentionally does not contain a real App ID, site URL, account details, credentials, live Jira/Forge storage, dependency directories, or generated UI bundles. The judge installation link is provided separately in the submission.
+
+This is a source snapshot of the last development deployment reported by the team, with public-only anonymization and updated documentation. It does not represent a live export of the Jira site. The final CAPA change passed local integration tests; site-level confirmation of the final patch is separate.
